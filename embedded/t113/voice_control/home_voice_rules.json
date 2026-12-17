@@ -1,0 +1,36 @@
+{
+  "devices": {
+    "living_room_light": {
+      "name": "客厅灯",
+      "type": "light",
+      "aliases": ["客厅灯", "客厅的灯", "客厅灯光", "客厅电灯", "客厅丁"]
+    },
+    "bedroom_light": {
+      "name": "卧室灯",
+      "type": "light",
+      "aliases": ["卧室灯", "卧室的灯", "房间灯", "卧室灯光"]
+    },
+    "kitchen_light": {
+      "name": "厨房灯",
+      "type": "light",
+      "aliases": ["厨房灯", "厨房的灯", "厨房灯光"]
+    },
+    "bathroom_light": {
+      "name": "卫生间灯",
+      "type": "light",
+      "aliases": ["卫生间灯", "卫生间的灯", "厕所灯", "洗手间灯"]
+    }
+  },
+  "actions": {
+    "turn_on": {
+      "name": "打开",
+      "value": true,
+      "aliases": ["打开", "开启", "开灯", "开一下", "他开", "大开", "开"]
+    },
+    "turn_off": {
+      "name": "关闭",
+      "value": false,
+      "aliases": ["关闭", "关掉", "关上", "关灯", "关壁", "管壁", "管闭", "关"]
+    }
+  }
+}

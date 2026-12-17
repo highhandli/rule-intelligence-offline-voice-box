@@ -11,7 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 import unicodedata
-from typing import Any, Protocol
+from typing import Any
+try:
+    from typing import Protocol
+except ImportError:
+    class Protocol:
+        pass
 
 from .semantic_orientation import CompositionalPolarityResolver
 from .units import UnitConversionResolver

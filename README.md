@@ -1,3 +1,63 @@
+# T113 Offline Voice Gateway / T113 离线语音网关
+
+> **Downstream embedded distribution / 下游嵌入式衍生仓库**
+>
+> This repository is an offline voice-gateway project for the MYIR
+> MYD-YT113i / Allwinner T113-i board. It is based on
+> `highhandli/rule-intelligence`, implementation `implementations/devin_r7`.
+>
+> 本仓库是面向 MYIR MYD-YT113i / Allwinner T113-i 开发板的**离线语音网关**项目，
+> 衍生自 `highhandli/rule-intelligence` 的 `implementations/devin_r7`。
+> 目标是在无云、无大模型、低功耗的本地硬件上完成语音分段识别、固定命令容错、
+> 规则决策和家居设备控制。
+>
+> **Upstream base commit / 上游基准提交**:
+> `24a1bcffecfb69a23ec94986a3da47128f9fe0e9`
+>
+> Always record this commit when comparing or syncing upstream changes.
+> 后续同步上游时必须以这个 commit 作为记账基准。
+
+## Embedded scope / 嵌入式范围
+
+The downstream implementation lives in [`embedded/t113/`](embedded/t113/) and currently includes:
+
+- VAD segmented audio capture and sherpa-ncnn离线识别接入；
+- conv-emformer int8 / Zipformer ncnn 模型启动脚本；
+- fixed-command normalization and ASR-error tolerance for smart-home control；
+- `ruleintel.action` Planner/Executor integration;
+- boot scripts for CPU frequency, Wi-Fi, USB audio, mixer restore and ASR service；
+- deployment notes and validation records.
+
+```text
+USB microphone 48 kHz
+→ Python VAD segmentation
+→ sherpa-ncnn conv-emformer int8
+→ ASR-error tolerant command normalization
+→ ruleintel.action Planner/Executor
+→ device action event or real device hook
+```
+
+## Downstream/upstream discipline / 双向流动纪律
+
+1. **Generic engine fixes** belong in the upstream `rule-intelligence` repository
+   and flow one-way into this repository.
+   引擎通用修复应在上游仓库开发，再单向同步到本仓库。
+2. **T113/voice-specific code** belongs only here: VAD service, command tolerance
+   tables, board deployment scripts, hotword files and hardware integration.
+   语音和板级专有代码只留在本仓库，不回流上游。
+3. **Python-version delta is explicit debt**. Upstream declares Python 3.10+;
+   this repository currently carries a minimal Python 3.7 compatibility patch
+   set for the T113 rootfs. Every upstream sync must re-check
+   [`COMPAT.md`](COMPAT.md).
+4. This repository is a copied downstream distribution preserving upstream
+   history, not a GitHub fork relation. It exists because GitHub does not allow
+   forking a repository into the same owning account.
+
+The text below is the upstream `rule-intelligence` README preserved for context.
+以下保留上游 `rule-intelligence` 原 README，作为引擎背景和设计依据。
+
+---
+
 # Rule Intelligence / 规则智能
 
 **An experimental AI path parallel to deep learning — no LLM, no cloud, no

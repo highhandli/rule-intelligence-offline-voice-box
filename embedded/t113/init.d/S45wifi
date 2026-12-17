@@ -1,0 +1,30 @@
+#!/bin/sh
+
+case "$1" in
+  start)
+	printf "Starting wifi: "
+	/sbin/ifconfig wlan0 up 2>/dev/null
+	killall wpa_supplicant 2>/dev/null
+	/usr/sbin/wpa_supplicant -B -Dnl80211 -c /etc/wpa_supplicant.conf -i wlan0 >/dev/null 2>&1
+	/sbin/udhcpc -b -i wlan0 -R -p /var/run/udhcpc.wlan0.pid >/dev/null 2>&1
+	echo "OK"
+	;;
+  stop)
+	printf "Stopping wifi: "
+	if [ -f /var/run/udhcpc.wlan0.pid ]; then
+		kill $(cat /var/run/udhcpc.wlan0.pid) 2>/dev/null
+	fi
+	killall wpa_supplicant 2>/dev/null
+	/sbin/ifconfig wlan0 down 2>/dev/null
+	echo "OK"
+	;;
+  restart|reload)
+	"$0" stop
+	"$0" start
+	;;
+  *)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+esac
+
+exit 0

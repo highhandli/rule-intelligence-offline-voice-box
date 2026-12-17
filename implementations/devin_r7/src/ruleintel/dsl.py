@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, List
 
 from .core import Evidence, Provenance, Response, ResponseStatus, SlotBinding, Span
 
 
-Primitive = Callable[["ExecutionContext", list[Any]], Any]
+Primitive = Callable[["ExecutionContext", List[Any]], Any]
 
 
 class PrimitiveRegistry:

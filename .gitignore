@@ -7,3 +7,13 @@ venv/
 *.log
 evidence/
 **/evidence/
+
+# T113 embedded local artifacts
+*.wav
+*.mp3
+*.bin
+*.tar
+*.tar.bz2
+*.tar.xz
+embedded/t113/models/
+embedded/t113/tmp/

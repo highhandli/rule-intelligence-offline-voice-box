@@ -1,0 +1,31 @@
+#!/bin/sh
+
+MODDIR=/lib/modules/5.4.61+/extra
+
+case "$1" in
+  start)
+	printf "Starting usb audio: "
+	/sbin/insmod $MODDIR/snd-hwdep.ko 2>/dev/null
+	/sbin/insmod $MODDIR/snd-rawmidi.ko 2>/dev/null
+	/sbin/insmod $MODDIR/snd-usbmidi-lib.ko 2>/dev/null
+	/sbin/insmod $MODDIR/snd-usb-audio.ko 2>/dev/null
+	echo "OK"
+	;;
+  stop)
+	printf "Stopping usb audio: "
+	/sbin/rmmod snd_usb_audio 2>/dev/null
+	/sbin/rmmod snd_usbmidi_lib 2>/dev/null
+	/sbin/rmmod snd_rawmidi 2>/dev/null
+	/sbin/rmmod snd_hwdep 2>/dev/null
+	echo "OK"
+	;;
+  restart|reload)
+	"$0" stop
+	"$0" start
+	;;
+  *)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+esac
+
+exit 0

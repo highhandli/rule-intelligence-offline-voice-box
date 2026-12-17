@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
 import time
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Tuple
 
 from .core import FailureRecord, OriginalDataset, Receipt, fingerprint
 from .shadow_issues import ShadowIssueTracker
@@ -220,7 +220,7 @@ class ExtinctionReview:
     resolved_at: float | None = None
 
 
-ReplayRunner = Callable[[Proposal, ReplayCase], tuple[str, Any]]
+ReplayRunner = Callable[[Proposal, ReplayCase], Tuple[str, Any]]
 Activator = Callable[[Proposal], None]
 Revoker = Callable[[Proposal], None]
 
