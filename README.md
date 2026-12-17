@@ -11,6 +11,9 @@
 > 目标是在无云、无大模型、低功耗的本地硬件上完成语音分段识别、固定命令容错、
 > 规则决策和家居设备控制。
 >
+> **Downstream repository / 下游仓库**:
+> `https://github.com/highhandli/rule-intelligence-t113-gateway`
+>
 > **Upstream base commit / 上游基准提交**:
 > `24a1bcffecfb69a23ec94986a3da47128f9fe0e9`
 >
