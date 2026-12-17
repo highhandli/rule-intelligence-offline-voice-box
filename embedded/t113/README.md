@@ -1,4 +1,4 @@
-# T113 embedded offline voice gateway
+# T113 embedded offline voice box
 
 This directory is the board-specific downstream implementation for the MYIR
 MYD-YT113i / Allwinner T113-i. It is deliberately separate from the generic

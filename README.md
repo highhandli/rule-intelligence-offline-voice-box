@@ -1,18 +1,18 @@
-# T113 Offline Voice Gateway / T113 离线语音网关
+# T113 Offline Voice Box / T113 离线语音盒子
 
 > **Downstream embedded distribution / 下游嵌入式衍生仓库**
 >
-> This repository is an offline voice-gateway project for the MYIR
+> This repository is an offline voice-box / offline voice-gateway project for the MYIR
 > MYD-YT113i / Allwinner T113-i board. It is based on
 > `highhandli/rule-intelligence`, implementation `implementations/devin_r7`.
 >
-> 本仓库是面向 MYIR MYD-YT113i / Allwinner T113-i 开发板的**离线语音网关**项目，
+> 本仓库是面向 MYIR MYD-YT113i / Allwinner T113-i 开发板的**离线语音盒子/离线语音网关**项目，
 > 衍生自 `highhandli/rule-intelligence` 的 `implementations/devin_r7`。
 > 目标是在无云、无大模型、低功耗的本地硬件上完成语音分段识别、固定命令容错、
 > 规则决策和家居设备控制。
 >
 > **Downstream repository / 下游仓库**:
-> `https://github.com/highhandli/rule-intelligence-t113-gateway`
+> `https://github.com/highhandli/rule-intelligence-offline-voice-box`
 >
 > **Upstream base commit / 上游基准提交**:
 > `24a1bcffecfb69a23ec94986a3da47128f9fe0e9`

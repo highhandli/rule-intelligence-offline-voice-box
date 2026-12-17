@@ -1,6 +1,6 @@
 # Licensing boundary / 许可边界
 
-This repository is a downstream offline voice-gateway distribution based on
+This repository is a downstream offline voice-box distribution based on
 `highhandli/rule-intelligence`, implementation `implementations/devin_r7`.
 
 ## AGPL-3.0 scope
