@@ -17,6 +17,32 @@
 > Always record this commit when comparing or syncing upstream changes.
 > 后续同步上游时必须以这个 commit 作为记账基准。
 
+## Licensing scope / 许可范围
+
+The AGPL-3.0 licensing obligation in this repository targets the
+`rule-intelligence` / `devin_r7` rule-engine code and the downstream
+modifications or integration code that are combined with it. Commercial
+closed-source use of that rule-engine scope requires a separate commercial
+license; please leave a message in the upstream issue tracker:
+`https://github.com/highhandli/rule-intelligence/issues`.
+
+本仓库中的 AGPL-3.0 许可约束针对的是 `rule-intelligence` / `devin_r7`
+规则引擎代码，以及与其结合的下游修改和集成代码。该规则引擎范围如需
+商业化闭源使用，请在上游 Issue 中留言协商单独商业授权。
+
+External speech/audio components are **not** relicensed by this repository:
+`sherpa-ncnn`, `sherpa-onnx`, `ncnn`, ALSA, model files and any future KWS or
+TTS components retain their own upstream licenses. This repository does not
+redistribute those binaries or model weights; it only contains launch scripts,
+configuration and integration glue.
+
+外部语音/音频组件不适用本仓库 AGPL-3.0 授权：`sherpa-ncnn`、`sherpa-onnx`、
+`ncnn`、ALSA、模型文件以及未来接入的 KWS/TTS 组件都保留其各自上游许可证。
+本仓库不再分发这些二进制或模型权重，只包含启动脚本、配置和集成代码。
+
+See [`LICENSING.md`](LICENSING.md) for the component boundary.
+组件边界详见 [`LICENSING.md`](LICENSING.md)。
+
 ## Embedded scope / 嵌入式范围
 
 The downstream implementation lives in [`embedded/t113/`](embedded/t113/) and currently includes:
