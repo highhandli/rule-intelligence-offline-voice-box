@@ -1,0 +1,6 @@
+# Keep embedded deployment files executable-safe on Linux targets.
+*.py text eol=lf
+*.sh text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+embedded/t113/init.d/* text eol=lf
