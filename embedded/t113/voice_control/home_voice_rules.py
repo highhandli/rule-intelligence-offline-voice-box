@@ -31,11 +31,12 @@ DEFAULT_CONFIG = {
     'assistant': {
         'name': '小律',
         'wake_required': False,
-        'wake_words': ['小律小律', '小律同学'],
-        'wake_aliases': ['小丽小丽', '小丽同学', '小绿小绿', '小路小路', '小吕小吕', '小理小理'],
+        'wake_words': ['小律小律', '小律同学', 'Hey Ruley'],
+        'wake_aliases': ['小丽小丽', '小丽同学', '小绿小绿', '小绿同学', '小路小路', '小吕小吕', '小理小理', 'hey really', 'hey truly', 'hey ruly', 'hey rouly', 'hey ruler', 'hey rulie', 'hey ruli', 'hey rulee'],
         'allow_custom_wake_word': False,
         'presets': [
             {'name': '小律', 'wake_words': ['小律小律', '小律同学']},
+            {'name': 'Ruley', 'wake_words': ['Hey Ruley']},
             {'name': '知微', 'wake_words': ['知微知微', '知微同学']},
             {'name': '小序', 'wake_words': ['小序小序', '小序同学']},
         ],
@@ -102,7 +103,7 @@ def collapse_repeats(text):
 
 
 def normalize_text(text):
-    compact = PUNCT_RE.sub('', text.strip())
+    compact = PUNCT_RE.sub('', text.strip()).lower()
     return collapse_repeats(compact)
 
 

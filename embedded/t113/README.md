@@ -91,13 +91,12 @@ playback path.
 ## Assistant name and command/rule boundary
 
 The assistant persona is **小律**. `home_voice_rules.json` currently defines the
-preset Chinese wake phrases `小律小律` and `小律同学`, plus observed ASR-error
-aliases such as `小丽小丽`. For English-speaking users, the planned persona is
-**Ruley** and the candidate wake phrase is **“Hey Ruley”**. This name keeps the
-rule-oriented meaning of `小律` while being easier to pronounce and less ambiguous
-than the common phrase `Hey Rule`. The first implementation will remain a
-text-level normalization layer, not an acoustic KWS frontend; `wake_required`
-therefore remains `false` by default until a real KWS model is validated.
+preset Chinese wake phrases `小律小律` and `小律同学`, plus the English wake
+phrase **“Hey Ruley”** for the English persona **Ruley**. Observed ASR-error
+aliases include `小丽小丽` for Chinese and forms such as `hey truly` or
+`hey really` for English. This remains a text-level normalization layer, not an
+acoustic KWS frontend; `wake_required` therefore remains `false` by default until
+a real KWS model is validated.
 
 The adapter now separates immediate commands from persistent-rule candidates:
 

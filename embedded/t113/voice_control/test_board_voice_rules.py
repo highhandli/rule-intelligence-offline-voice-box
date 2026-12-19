@@ -53,6 +53,28 @@ print(json.dumps({
 if wake_result.get('action') != 'turn_on' or wake_result.get('device') != 'living_room_light' or not wake_result.get('wake_word'):
     failures.append({'input': '小律小律打开客厅灯', 'status': wake_result.get('status')})
 
+english_wake_result = fallback.process('Hey Ruley 打开客厅灯')
+print(json.dumps({
+    'input': 'Hey Ruley 打开客厅灯',
+    'status': english_wake_result.get('status'),
+    'action': english_wake_result.get('action'),
+    'device': english_wake_result.get('device'),
+    'wake_word': english_wake_result.get('wake_word'),
+}, ensure_ascii=False, sort_keys=True))
+if english_wake_result.get('action') != 'turn_on' or english_wake_result.get('device') != 'living_room_light' or not (english_wake_result.get('wake_word') or {}).get('canonical'):
+    failures.append({'input': 'Hey Ruley 打开客厅灯', 'status': english_wake_result.get('status')})
+
+english_alias_result = fallback.process('hey truly 打开客厅灯')
+print(json.dumps({
+    'input': 'hey truly 打开客厅灯',
+    'status': english_alias_result.get('status'),
+    'action': english_alias_result.get('action'),
+    'device': english_alias_result.get('device'),
+    'wake_word': english_alias_result.get('wake_word'),
+}, ensure_ascii=False, sort_keys=True))
+if english_alias_result.get('action') != 'turn_on' or english_alias_result.get('device') != 'living_room_light' or (english_alias_result.get('wake_word') or {}).get('canonical') is not False:
+    failures.append({'input': 'hey truly 打开客厅灯', 'status': english_alias_result.get('status')})
+
 for state_path in ('/tmp/test-home-state-rule.json',):
     try:
         os.unlink(state_path)
