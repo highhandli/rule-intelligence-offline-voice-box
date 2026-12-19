@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "controllers": {
+    "esp32s3_sim_01": {
+      "controller_type": "esp32s3",
+      "transport": "wifi",
+      "protocol": "dop_http_json_v1",
+      "base_url": "http://127.0.0.1:18080"
+    }
+  },
+  "devices": {
+    "living_room_light": {
+      "controller_id": "esp32s3_sim_01",
+      "device_type": "light",
+      "zone_id": "living_room",
+      "display_name": "客厅灯",
+      "risk_level": "low"
+    },
+    "bedroom_light": {
+      "controller_id": "esp32s3_sim_01",
+      "device_type": "light",
+      "zone_id": "bedroom",
+      "display_name": "卧室灯",
+      "risk_level": "low"
+    },
+    "light_sensor_01": {
+      "controller_id": "esp32s3_sim_01",
+      "device_type": "sensor",
+      "zone_id": "living_room",
+      "display_name": "光照传感器",
+      "risk_level": "low"
+    }
+  }
+}

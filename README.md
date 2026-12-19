@@ -54,6 +54,8 @@ The downstream implementation lives in [`embedded/t113/`](embedded/t113/) and cu
 - conv-emformer int8 / Zipformer ncnn 模型启动脚本；
 - fixed-command normalization and ASR-error tolerance for smart-home control；
 - `ruleintel.action` Planner/Executor integration;
+- DOP-style downstream device capability/state/event adapter over HTTP JSON;
+- mock ESP32-S3 device controller for board-side integration tests;
 - USB speaker feedback for command acknowledgement, success and failure;
 - stable USB audio device selection by USB VID:PID when microphone and speaker coexist;
 - boot scripts for CPU frequency, Wi-Fi, USB audio, mixer restore and ASR service；
@@ -65,7 +67,8 @@ USB microphone 48 kHz
 → sherpa-ncnn conv-emformer int8
 → ASR-error tolerant command normalization
 → ruleintel.action Planner/Executor
-→ device action event or real device hook
+→ device capability/state/event adapter
+→ downstream controller or mock ESP32-S3 device endpoint
 → USB speaker acknowledgement / success / failure feedback
 ```
 

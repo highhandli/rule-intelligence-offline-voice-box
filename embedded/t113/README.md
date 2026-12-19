@@ -13,7 +13,8 @@ USB microphone native 48 kHz capture
 → sherpa-ncnn conv-emformer int8 recognition
 → ASR-error tolerant command normalization
 → ruleintel.action Planner/Executor
-→ simulated action event or /opt/device-action.sh
+→ /opt/device-action.sh DOP/HTTP adapter
+→ downstream device controller or mock ESP32-S3 device server
 → USB speaker acknowledgement / success / failure feedback
 ```
 
@@ -30,7 +31,7 @@ ruleintel action rules.
 
 ```text
 vad_asr_service.py       VAD + segmented ASR service; loads the rule engine in-process
-voice_control/           command normalization, rule adapter, validation tools
+voice_control/           command normalization, rule adapter, DOP adapter, mock device server, validation tools
 init.d/                  boot scripts used on the board rootfs
 scripts/                 sherpa-ncnn model invocation helpers and hotword notes
 docs/                    deployment and measurement records
@@ -129,6 +130,56 @@ $4 RAW_TEXT     original ASR text
 ```
 
 An exit code of 0 is required before the action layer accepts the transition.
+
+## DOP/HTTP downstream device adapter
+
+P0 now uses a neutral device capability/state/event model over HTTP JSON. The
+current board-side mock controller emulates the future ESP32-S3/86-panel device
+endpoint and exposes logical devices such as `living_room_light` and
+`bedroom_light`:
+
+```text
+GET  /dop/v1/controller
+GET  /dop/v1/devices/{device_id}/descriptor
+GET  /dop/v1/devices/{device_id}/state
+POST /dop/v1/command
+GET  /dop/v1/events?since_seq=0
+```
+
+The adapter never treats a bare transport success as device success. Receipts
+carry three independent layers:
+
+```text
+protocol_status    HTTP/framing/parse result
+business_status    device/capability/argument acceptance
+execution_status   actual command execution result
+```
+
+Power queries use the same adapter. For example `客厅灯开着吗` returns a
+`query_result` and does not execute a control action. If the rule engine initially
+believes a command is already in the desired state, it first re-reads the real
+device state; if local state is stale, the state is corrected and the command is
+planned again. This was required because downstream devices can be changed by a
+panel, physical switch, reset or another controller.
+
+Question-like input is protected from accidental execution: text such as
+`客厅等开展吗` is treated as a query when it matches the observed ASR-error
+compatibility table, while ambiguous forms such as `客厅灯开什么` return
+`unclear_query`. Likewise, an unknown prefix before an action, for example
+`天没打开客厅`, returns `unclear_command_prefix` instead of being silently treated
+as an immediate `turn_on` command.
+
+Current board validation includes:
+
+```text
+dop-adapter-test-failures=0
+dop-voice-integration-failures=0
+voice-rule-test-failures=0
+```
+
+A live board test on 2026-12-19 recognized `客厅灯开着吗`, queried the mock
+ESP32-S3 over HTTP, received `actual_state=on`, and produced the response
+`客厅灯现在是开着的` without executing a device action.
 
 ## Python version boundary
 

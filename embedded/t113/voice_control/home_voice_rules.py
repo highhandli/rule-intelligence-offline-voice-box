@@ -81,6 +81,12 @@ DEFAULT_CONFIG = {
             'aliases': ['关闭', '关掉', '关上', '关灯', '关壁', '管壁', '管闭', '关'],
         },
     },
+    'queries': {
+        'query_power': {
+            'name': '电源状态查询',
+            'aliases': ['开着吗', '开没开', '是不是开着', '是否开着', '关着吗', '关了没', '什么状态', '状态怎么样', '状态'],
+        },
+    },
 }
 
 PUNCT_RE = re.compile(r'[\s\u3000，。！？；：、,.!?;:"“”‘’\'\[\]（）()<>《》]+')
@@ -233,6 +239,24 @@ def best_trigger_match(text, triggers):
     return matches[0], matches
 
 
+def best_query_match(text, queries):
+    matches = []
+    for query_id, cfg in queries.items():
+        aliases = list(cfg.get('aliases') or [])
+        if cfg.get('name') and cfg['name'] not in aliases:
+            aliases.append(cfg['name'])
+        match = best_exact_alias(text, aliases)
+        if match:
+            item = dict(match)
+            item['query'] = query_id
+            item['query_name'] = cfg.get('name', query_id)
+            matches.append(item)
+    if not matches:
+        return None, []
+    matches.sort(key=lambda m: (m['pos'], -m['len'], m['query']))
+    return matches[0], matches
+
+
 def merge_config(base, override):
     for key, value in (override or {}).items():
         if isinstance(value, dict) and isinstance(base.get(key), dict):
@@ -339,12 +363,109 @@ class HomeVoiceRuleEngine(object):
                 stderr=subprocess.PIPE,
                 timeout=10,
             )
-            detail = (cp.stdout + cp.stderr).decode('utf-8', 'replace').strip()[-300:]
+            detail = (cp.stdout + cp.stderr).decode('utf-8', 'replace').strip()[-1200:]
             if cp.returncode == 0:
                 return True, 'external', detail or 'exit 0'
             return False, 'external', 'exit %s %s' % (cp.returncode, detail)
         except Exception as exc:
             return False, 'external', str(exc)
+
+    @staticmethod
+    def _parse_hook_receipt(output):
+        for line in reversed((output or '').splitlines()):
+            line = line.strip()
+            if not line.startswith('{'):
+                continue
+            try:
+                return json.loads(line)
+            except Exception:
+                continue
+        return {}
+
+    @staticmethod
+    def _receipt_power_state(receipt):
+        value = receipt.get('actual_state')
+        if value is None and isinstance(receipt.get('actual_value'), dict):
+            value = receipt['actual_value'].get('state')
+        if value is None and isinstance(receipt.get('properties'), dict):
+            value = receipt['properties'].get('state')
+        if value in ('on', 'open', 'true', '1', 1, True):
+            return True
+        if value in ('off', 'closed', 'false', '0', 0, False):
+            return False
+        return None
+
+    def _query_device_power(self, device_id, raw_text):
+        key = self.state_key(device_id)
+        hook = self.device_hook
+        if not (hook and os.path.isfile(hook) and os.access(hook, os.X_OK)):
+            known = bool(self.state.get(key))
+            return True, 'simulated', known, {}, 'device hook not installed; local state used'
+        try:
+            cp = subprocess.run(
+                [hook, 'query_status', device_id, '', raw_text],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=10,
+            )
+            output = (cp.stdout + cp.stderr).decode('utf-8', 'replace').strip()
+            receipt = self._parse_hook_receipt(cp.stdout.decode('utf-8', 'replace'))
+            known = self._receipt_power_state(receipt)
+            return cp.returncode == 0, 'external', known, receipt, output[-1200:]
+        except Exception as exc:
+            return False, 'external', None, {}, str(exc)
+
+    def _execute_query(self, device_id, query_id, raw, normalized):
+        device_name = self.config['devices'][device_id].get('name', device_id)
+        key = self.state_key(device_id)
+        ok, mode, power_on, receipt, detail = self._query_device_power(device_id, raw)
+        result = {
+            'ts': time.time(),
+            'raw_text': raw,
+            'normalized_text': normalized,
+            'command_text': normalized,
+            'device': device_id,
+            'device_name': device_name,
+            'query': query_id,
+            'query_name': (self.config.get('queries') or {}).get(query_id, {}).get('name', query_id),
+            'hook_mode': mode,
+            'hook_ok': ok,
+            'executed': False,
+        }
+        if ok and power_on is not None:
+            self.state[key] = bool(power_on)
+            self._save_state()
+            state_text = '开着' if power_on else '关着'
+            result.update({
+                'status': 'query_result',
+                'power_on': bool(power_on),
+                'response_text': '%s现在是%s的' % (device_name, state_text),
+                'receipt': receipt,
+            })
+        elif ok:
+            result.update({
+                'status': 'query_unknown',
+                'response_text': '已经查询%s，但暂时无法判断开关状态' % device_name,
+                'receipt': receipt,
+            })
+        else:
+            result.update({
+                'status': 'query_failed',
+                'response_text': '暂时无法查询%s状态' % device_name,
+            })
+        self._append_event({
+            'ts': time.time(),
+            'kind': 'device_query',
+            'device': device_id,
+            'query': query_id,
+            'hook_mode': mode,
+            'hook_ok': ok,
+            'power_on': power_on,
+            'hook_detail': detail,
+            'raw_text': raw,
+            'normalized_text': normalized,
+        })
+        return result
 
     def _append_event(self, event):
         try:
@@ -379,7 +500,38 @@ class HomeVoiceRuleEngine(object):
             base.update({'status': 'no_plan', 'executed': False})
             return base
         if not plan:
-            base.update({'status': 'already_in_state', 'executed': False, 'plan': []})
+            query_ok, query_mode, power_on, receipt, query_detail = self._query_device_power(device_id, raw)
+            verification = {
+                'hook_mode': query_mode,
+                'hook_ok': query_ok,
+                'power_on': power_on,
+                'detail': query_detail,
+            }
+            if query_ok and power_on is not None and bool(power_on) != desired:
+                self.state[key] = bool(power_on)
+                self._save_state()
+                self._append_event({
+                    'ts': time.time(),
+                    'kind': 'device_state_correction',
+                    'device': device_id,
+                    'expected_local_state': desired,
+                    'actual_state': bool(power_on),
+                    'raw_text': raw,
+                    'normalized_text': normalized,
+                })
+                plan = self.planner.plan(self.state, [goal])
+                base['state_corrected_before_execute'] = True
+                base['state_verification'] = verification
+            else:
+                base.update({
+                    'status': 'already_in_state' if query_ok else 'already_in_state_unverified',
+                    'executed': False,
+                    'plan': [],
+                    'state_verification': verification,
+                })
+                return base
+        if not plan:
+            base.update({'status': 'no_plan', 'executed': False})
             return base
 
         self.current_text = raw
@@ -435,6 +587,7 @@ class HomeVoiceRuleEngine(object):
         trigger, trigger_matches = best_trigger_match(command_text, self.config.get('rule_triggers') or {})
         device, device_matches = best_device_match(command_text, self.config['devices'])
         action, action_matches = best_action_match(command_text, self.config['actions'])
+        query, query_matches = best_query_match(command_text, self.config.get('queries') or {})
         if device and device.get('conflict'):
             result.update({'status': 'device_conflict', 'candidates': device['candidates'], 'executed': False})
             return result
@@ -492,7 +645,50 @@ class HomeVoiceRuleEngine(object):
             })
             return result
 
+        if device and query:
+            command = self._execute_query(device['device'], query['query'], raw, command_text)
+            command['engine'] = 'ruleintel-action-layer'
+            command['device_match'] = device
+            command['query_match'] = query
+            command['command_text'] = command_text
+            if wake_match:
+                command['wake_word'] = wake_match
+            return command
+
+        question_like = any(token in command_text for token in ('吗', '嘛', '么', '是否', '是不是', '什么'))
+        if device and action and question_like:
+            result.update({
+                'status': 'unclear_query',
+                'executed': False,
+                'device': device['device'],
+                'action_candidate': action['action'],
+                'device_match': device,
+                'action_match': action,
+                'response_text': '我没有确认这是查询还是控制命令，暂不执行',
+            })
+            return result
+
         if device and action:
+            prefix = command_text[:action['pos']]
+            if device['pos'] < action['pos']:
+                device_end = device['pos'] + device.get('len', 0)
+                if device_end <= len(prefix):
+                    prefix = prefix[:device['pos']] + prefix[device_end:]
+            prefix = prefix.strip('，。,.、 ')
+            immediate_prefixes = ('', '现在', '马上', '立刻', '立即', '请', '帮我', '给我', '麻烦', '麻烦你', '请你')
+            if prefix not in immediate_prefixes:
+                result.update({
+                    'status': 'unclear_command_prefix',
+                    'executed': False,
+                    'device': device['device'],
+                    'action_candidate': action['action'],
+                    'unknown_prefix': prefix,
+                    'device_match': device,
+                    'action_match': action,
+                    'response_text': '这句话可能包含触发条件或不确定前缀，我不会当作立即命令执行',
+                })
+                return result
+
             command = self._execute_command(device['device'], action['action'], raw, command_text)
             command['engine'] = 'ruleintel-action-layer'
             command['device_match'] = device

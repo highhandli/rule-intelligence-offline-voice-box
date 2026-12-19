@@ -101,6 +101,46 @@ print(json.dumps({
 if tiantai_rule_result.get('status') != 'rule_candidate' or tiantai_candidate.get('trigger') != 'dark' or tiantai_candidate.get('action') != 'turn_on' or tiantai_candidate.get('device') != 'living_room_light' or tiantai_rule_result.get('executed'):
     failures.append({'input': '小丽小丽天台打开客厅灯', 'status': tiantai_rule_result.get('status')})
 
+query_error_result = fallback.process('客厅等开展吗')
+print(json.dumps({
+    'input': '客厅等开展吗',
+    'status': query_error_result.get('status'),
+    'device': query_error_result.get('device'),
+    'query': query_error_result.get('query'),
+    'executed': query_error_result.get('executed'),
+}, ensure_ascii=False, sort_keys=True))
+if query_error_result.get('status') != 'query_result' or query_error_result.get('device') != 'living_room_light' or query_error_result.get('executed'):
+    failures.append({'input': '客厅等开展吗', 'status': query_error_result.get('status')})
+
+unclear_query_result = fallback.process('客厅灯开什么')
+print(json.dumps({
+    'input': '客厅灯开什么',
+    'status': unclear_query_result.get('status'),
+    'executed': unclear_query_result.get('executed'),
+}, ensure_ascii=False, sort_keys=True))
+if unclear_query_result.get('status') != 'unclear_query' or unclear_query_result.get('executed'):
+    failures.append({'input': '客厅灯开什么', 'status': unclear_query_result.get('status')})
+
+unknown_prefix_result = fallback.process('天没打开客厅')
+print(json.dumps({
+    'input': '天没打开客厅',
+    'status': unknown_prefix_result.get('status'),
+    'unknown_prefix': unknown_prefix_result.get('unknown_prefix'),
+    'executed': unknown_prefix_result.get('executed'),
+}, ensure_ascii=False, sort_keys=True))
+if unknown_prefix_result.get('status') != 'unclear_command_prefix' or unknown_prefix_result.get('executed'):
+    failures.append({'input': '天没打开客厅', 'status': unknown_prefix_result.get('status')})
+
+device_first_result = fallback.process('客厅灯关闭')
+print(json.dumps({
+    'input': '客厅灯关闭',
+    'status': device_first_result.get('status'),
+    'action': device_first_result.get('action'),
+    'executed': device_first_result.get('executed'),
+}, ensure_ascii=False, sort_keys=True))
+if device_first_result.get('action') != 'turn_off' or device_first_result.get('status') == 'unclear_command_prefix':
+    failures.append({'input': '客厅灯关闭', 'status': device_first_result.get('status')})
+
 open_result = fallback.process('你好今天天气怎么样')
 print(json.dumps({
     'input': '你好今天天气怎么样',
