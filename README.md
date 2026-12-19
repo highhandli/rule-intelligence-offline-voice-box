@@ -88,8 +88,15 @@ control.
 重新经过规则引擎校验和确认。
 
 项目的语音助手小名定为**小律**，默认唤醒词候选为“小律小律”和“小律同学”。
-开源版计划提供少量经过验证的预设唤醒词；自定义唤醒词后续更适合作为商业版
+面向英文用户的计划称谓是 **Ruley**，候选英文唤醒词是 **“Hey Ruley”**；
+它来自 rule，既对应“小律”的规则含义，也比常见词组 `Hey Rule` 更不容易误唤醒。
+开源版计划提供少量经过验证的中英文预设唤醒词；自定义唤醒词后续更适合作为商业版
 模型训练、签名和授权能力，而不是简单开放一个未验证的文本配置。
+
+For English-speaking users, the planned assistant persona is **Ruley** and the
+candidate wake phrase is **“Hey Ruley”**. The first implementation will be a
+validated text-level compatibility layer; a real acoustic KWS model remains a
+separate milestone.
 
 “小律”的关键能力边界是把普通立即命令和持久自动化规则区分开：
 
