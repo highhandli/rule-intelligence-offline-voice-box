@@ -28,6 +28,25 @@ except Exception:
     RuleIntelligenceSystem = None
 
 DEFAULT_CONFIG = {
+    'assistant': {
+        'name': '小律',
+        'wake_required': False,
+        'wake_words': ['小律小律', '小律同学'],
+        'wake_aliases': ['小丽小丽', '小丽同学', '小绿小绿', '小路小路', '小吕小吕', '小理小理'],
+        'allow_custom_wake_word': False,
+        'presets': [
+            {'name': '小律', 'wake_words': ['小律小律', '小律同学']},
+            {'name': '知微', 'wake_words': ['知微知微', '知微同学']},
+            {'name': '小序', 'wake_words': ['小序小序', '小序同学']},
+        ],
+    },
+    'rule_triggers': {
+        'dark': {
+            'name': '天黑',
+            'type': 'event',
+            'aliases': ['当天黑时', '天黑以后', '天黑之后', '天黑时', '天黑后', '当天黑', '天黑', '当天来时', '天来以后', '天来之后', '天来时', '天来后', '当天来', '天来', '当天台时', '天台以后', '天台之后', '天台时', '天台后', '当天台', '天台'],
+        },
+    },
     'devices': {
         'living_room_light': {
             'name': '客厅灯',
@@ -181,16 +200,53 @@ def best_action_match(text, actions):
     return best, matches
 
 
+def strip_wake_word(text, assistant):
+    phrases = []
+    for key in ('wake_words', 'wake_aliases'):
+        for phrase in assistant.get(key) or []:
+            compact = normalize_text(phrase)
+            if compact and compact not in phrases:
+                phrases.append(compact)
+    phrases.sort(key=len, reverse=True)
+    for phrase in phrases:
+        if text.startswith(phrase):
+            return text[len(phrase):], {'phrase': phrase, 'canonical': phrase in [normalize_text(p) for p in assistant.get('wake_words') or []]}
+    return text, None
+
+
+def best_trigger_match(text, triggers):
+    matches = []
+    for trigger_id, cfg in triggers.items():
+        aliases = list(cfg.get('aliases') or [])
+        if cfg.get('name') and cfg['name'] not in aliases:
+            aliases.append(cfg['name'])
+        match = best_exact_alias(text, aliases)
+        if match:
+            item = dict(match)
+            item['trigger'] = trigger_id
+            item['trigger_name'] = cfg.get('name', trigger_id)
+            item['trigger_type'] = cfg.get('type', 'event')
+            matches.append(item)
+    if not matches:
+        return None, []
+    matches.sort(key=lambda m: (m['pos'], -m['len'], m['trigger']))
+    return matches[0], matches
+
+
+def merge_config(base, override):
+    for key, value in (override or {}).items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            merge_config(base[key], value)
+        else:
+            base[key] = value
+
+
 def load_config(path):
     config = json.loads(json.dumps(DEFAULT_CONFIG, ensure_ascii=False))
     try:
         with open(path, 'r', encoding='utf-8') as f:
             user_config = json.load(f)
-        for section in ('devices', 'actions'):
-            for key, value in (user_config.get(section) or {}).items():
-                base = config[section].get(key, {})
-                base.update(value)
-                config[section][key] = base
+        merge_config(config, user_config)
     except FileNotFoundError:
         pass
     except Exception as exc:
@@ -350,18 +406,35 @@ class HomeVoiceRuleEngine(object):
     def process(self, text):
         raw = (text or '').strip()
         normalized = normalize_text(raw)
+        assistant = self.config.get('assistant') or {}
+        command_text, wake_match = strip_wake_word(normalized, assistant)
         result = {
             'ts': time.time(),
             'raw_text': raw,
             'normalized_text': normalized,
+            'command_text': command_text,
+            'assistant_name': assistant.get('name', '小律'),
             'engine': 'ruleintel-action-layer',
         }
+        if wake_match:
+            result['wake_word'] = wake_match
         if not normalized:
             result.update({'status': 'empty', 'executed': False})
             return result
+        if assistant.get('wake_required') and not wake_match:
+            result.update({
+                'status': 'wake_word_missing',
+                'executed': False,
+                'response_text': '请先使用唤醒词',
+            })
+            return result
+        if not command_text:
+            result.update({'status': 'wake_word_only', 'executed': False})
+            return result
 
-        device, device_matches = best_device_match(normalized, self.config['devices'])
-        action, action_matches = best_action_match(normalized, self.config['actions'])
+        trigger, trigger_matches = best_trigger_match(command_text, self.config.get('rule_triggers') or {})
+        device, device_matches = best_device_match(command_text, self.config['devices'])
+        action, action_matches = best_action_match(command_text, self.config['actions'])
         if device and device.get('conflict'):
             result.update({'status': 'device_conflict', 'candidates': device['candidates'], 'executed': False})
             return result
@@ -369,11 +442,64 @@ class HomeVoiceRuleEngine(object):
             result.update({'status': 'action_conflict', 'candidates': action['candidates'], 'executed': False})
             return result
 
+        trigger_leads_command = False
+        if trigger:
+            for item in (action, device):
+                if item and not item.get('conflict') and trigger['pos'] < item['pos']:
+                    trigger_leads_command = True
+                    break
+
+        if trigger and trigger_leads_command and (device or action):
+            missing = []
+            if not device:
+                missing.append('device')
+            if not action:
+                missing.append('action')
+            candidate = {
+                'trigger': trigger['trigger'],
+                'trigger_name': trigger['trigger_name'],
+                'trigger_type': trigger['trigger_type'],
+                'trigger_match': trigger,
+                'confirmation_required': True,
+                'persisted': False,
+                'when': {'type': trigger['trigger_type'], 'id': trigger['trigger']},
+            }
+            if device:
+                candidate['device'] = device['device']
+                candidate['device_name'] = self.config['devices'][device['device']].get('name', device['device'])
+                candidate['device_match'] = device
+            if action:
+                candidate['action'] = action['action']
+                candidate['action_name'] = self.config['actions'][action['action']].get('name', action['action'])
+                candidate['desired_value'] = bool(self.config['actions'][action['action']].get('value'))
+                candidate['action_match'] = action
+            if not missing:
+                candidate['then'] = {
+                    'device': candidate['device'],
+                    'action': candidate['action'],
+                    'value': candidate['desired_value'],
+                }
+                response_text = '我理解为，%s以后自动%s%s。要保存这条规则吗？' % (
+                    trigger['trigger_name'], candidate['action_name'], candidate['device_name'])
+            else:
+                response_text = '这条规则还缺少%s' % ('、'.join(missing))
+            result.update({
+                'status': 'incomplete_rule' if missing else 'rule_candidate',
+                'missing': missing,
+                'executed': False,
+                'rule_candidate': candidate,
+                'response_text': response_text,
+            })
+            return result
+
         if device and action:
-            command = self._execute_command(device['device'], action['action'], raw, normalized)
+            command = self._execute_command(device['device'], action['action'], raw, command_text)
             command['engine'] = 'ruleintel-action-layer'
             command['device_match'] = device
             command['action_match'] = action
+            command['command_text'] = command_text
+            if wake_match:
+                command['wake_word'] = wake_match
             return command
 
         missing = []

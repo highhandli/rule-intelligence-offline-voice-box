@@ -87,6 +87,31 @@ from recognizing its own prompts as commands. External `aplay` playback bypasses
 that protection, so future voice/TTS output should use the same internal
 playback path.
 
+## Assistant name and command/rule boundary
+
+The assistant persona is **小律**. `home_voice_rules.json` currently defines the
+preset wake phrases `小律小律` and `小律同学`, plus observed ASR-error aliases
+such as `小丽小丽`. This is currently a text-level normalization layer, not an
+acoustic KWS frontend; `wake_required` therefore remains `false` by default.
+
+The adapter now separates immediate commands from persistent-rule candidates:
+
+```text
+打开客厅灯                 → immediate device command
+天黑时打开客厅灯           → rule_candidate, confirmation required
+以后天黑都打开客厅灯       → rule_candidate, confirmation required
+```
+
+A rule candidate is deliberately not executed and not persisted yet. It is a
+structured parse result containing `when` and `then`, plus a confirmation text
+such as “我理解为，天黑以后自动打开客厅灯。要保存这条规则吗？”. Persistence,
+scheduling, deletion, audit and sensor-triggered execution are future work.
+
+Observed ASR errors are part of the compatibility table: `小律` may be returned
+as `小丽`, and `天黑` has been returned as `天来` or `天台`. Trigger matching is
+positional: the dark-like trigger must appear before the action/device, reducing
+the chance of misreading real words such as `天台灯`.
+
 ## Execution boundary
 
 Until a real `/opt/device-action.sh` is installed, action execution is

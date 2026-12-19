@@ -40,6 +40,67 @@ for index, (text, expected_action, expected_device) in enumerate(TESTS):
         failures.append(row)
 
 fallback = HomeVoiceRuleEngine(state_path='/tmp/test-home-state-open.json', events_path='/tmp/test-home-events.jsonl', device_hook='/opt/device-action-missing.sh')
+
+wake_result = fallback.process('小律小律打开客厅灯')
+print(json.dumps({
+    'input': '小律小律打开客厅灯',
+    'status': wake_result.get('status'),
+    'action': wake_result.get('action'),
+    'device': wake_result.get('device'),
+    'wake_word': wake_result.get('wake_word'),
+    'executed': wake_result.get('executed'),
+}, ensure_ascii=False, sort_keys=True))
+if wake_result.get('action') != 'turn_on' or wake_result.get('device') != 'living_room_light' or not wake_result.get('wake_word'):
+    failures.append({'input': '小律小律打开客厅灯', 'status': wake_result.get('status')})
+
+for state_path in ('/tmp/test-home-state-rule.json',):
+    try:
+        os.unlink(state_path)
+    except OSError:
+        pass
+rule_engine = HomeVoiceRuleEngine(state_path='/tmp/test-home-state-rule.json', events_path='/tmp/test-home-events.jsonl', device_hook='/opt/device-action-missing.sh')
+rule_result = rule_engine.process('小律小律天黑打开客厅灯')
+candidate = rule_result.get('rule_candidate') or {}
+print(json.dumps({
+    'input': '小律小律天黑打开客厅灯',
+    'status': rule_result.get('status'),
+    'trigger': candidate.get('trigger'),
+    'action': candidate.get('action'),
+    'device': candidate.get('device'),
+    'executed': rule_result.get('executed'),
+    'response': rule_result.get('response_text', '')[:100],
+}, ensure_ascii=False, sort_keys=True))
+if rule_result.get('status') != 'rule_candidate' or candidate.get('trigger') != 'dark' or candidate.get('action') != 'turn_on' or candidate.get('device') != 'living_room_light' or rule_result.get('executed'):
+    failures.append({'input': '小律小律天黑打开客厅灯', 'status': rule_result.get('status')})
+
+asr_error_rule_result = rule_engine.process('小丽小丽天来打开客厅灯')
+asr_error_candidate = asr_error_rule_result.get('rule_candidate') or {}
+print(json.dumps({
+    'input': '小丽小丽天来打开客厅灯',
+    'status': asr_error_rule_result.get('status'),
+    'trigger': asr_error_candidate.get('trigger'),
+    'action': asr_error_candidate.get('action'),
+    'device': asr_error_candidate.get('device'),
+    'wake_word': asr_error_rule_result.get('wake_word'),
+    'executed': asr_error_rule_result.get('executed'),
+}, ensure_ascii=False, sort_keys=True))
+if asr_error_rule_result.get('status') != 'rule_candidate' or asr_error_candidate.get('trigger') != 'dark' or asr_error_candidate.get('action') != 'turn_on' or asr_error_candidate.get('device') != 'living_room_light' or asr_error_rule_result.get('executed'):
+    failures.append({'input': '小丽小丽天来打开客厅灯', 'status': asr_error_rule_result.get('status')})
+
+tiantai_rule_result = rule_engine.process('小丽小丽天台打开客厅灯')
+tiantai_candidate = tiantai_rule_result.get('rule_candidate') or {}
+print(json.dumps({
+    'input': '小丽小丽天台打开客厅灯',
+    'status': tiantai_rule_result.get('status'),
+    'trigger': tiantai_candidate.get('trigger'),
+    'action': tiantai_candidate.get('action'),
+    'device': tiantai_candidate.get('device'),
+    'wake_word': tiantai_rule_result.get('wake_word'),
+    'executed': tiantai_rule_result.get('executed'),
+}, ensure_ascii=False, sort_keys=True))
+if tiantai_rule_result.get('status') != 'rule_candidate' or tiantai_candidate.get('trigger') != 'dark' or tiantai_candidate.get('action') != 'turn_on' or tiantai_candidate.get('device') != 'living_room_light' or tiantai_rule_result.get('executed'):
+    failures.append({'input': '小丽小丽天台打开客厅灯', 'status': tiantai_rule_result.get('status')})
+
 open_result = fallback.process('你好今天天气怎么样')
 print(json.dumps({
     'input': '你好今天天气怎么样',

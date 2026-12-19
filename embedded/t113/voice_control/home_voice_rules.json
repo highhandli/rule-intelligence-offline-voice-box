@@ -1,4 +1,23 @@
 {
+  "assistant": {
+    "name": "小律",
+    "wake_required": false,
+    "wake_words": ["小律小律", "小律同学"],
+    "wake_aliases": ["小丽小丽", "小丽同学", "小绿小绿", "小路小路", "小吕小吕", "小理小理"],
+    "allow_custom_wake_word": false,
+    "presets": [
+      {"name": "小律", "wake_words": ["小律小律", "小律同学"]},
+      {"name": "知微", "wake_words": ["知微知微", "知微同学"]},
+      {"name": "小序", "wake_words": ["小序小序", "小序同学"]}
+    ]
+  },
+  "rule_triggers": {
+    "dark": {
+      "name": "天黑",
+      "type": "event",
+      "aliases": ["当天黑时", "天黑以后", "天黑之后", "天黑时", "天黑后", "当天黑", "天黑", "当天来时", "天来以后", "天来之后", "天来时", "天来后", "当天来", "天来", "当天台时", "天台以后", "天台之后", "天台时", "天台后", "当天台", "天台"]
+    }
+  },
   "devices": {
     "living_room_light": {
       "name": "客厅灯",
