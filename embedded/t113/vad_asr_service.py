@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 import audioop
 import collections
+import glob
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -29,6 +31,8 @@ HOOK = '/opt/asr-hook.sh'
 ASR_SCRIPT = os.environ.get('ASR_SCRIPT', '/opt/run-emformer-file.sh')
 DEBUG_WAV = os.environ.get('VAD_DEBUG_WAV', '')
 RULE_ENGINE_ENABLED = os.environ.get('RULE_ENGINE', '1') != '0'
+CAPTURE_DEVICE_OVERRIDE = os.environ.get('ASR_CAPTURE_DEVICE', '')
+CAPTURE_USBID = os.environ.get('ASR_CAPTURE_USBID', '08bb:2902').lower()
 
 work_queue = queue.Queue(maxsize=3)
 running = True
@@ -139,8 +143,38 @@ def recognition_worker():
             work_queue.task_done()
 
 
+def find_capture_device():
+    if CAPTURE_DEVICE_OVERRIDE:
+        return CAPTURE_DEVICE_OVERRIDE
+
+    for usbid_path in sorted(glob.glob('/proc/asound/card[0-9]*/usbid')):
+        try:
+            with open(usbid_path, 'r') as f:
+                usbid = f.read().strip().lower()
+        except Exception:
+            continue
+        if usbid == CAPTURE_USBID:
+            match = re.search(r'/card([0-9]+)/', usbid_path)
+            if match:
+                return 'hw:%s,0' % match.group(1)
+
+    try:
+        output = subprocess.check_output(['arecord', '-l'], stderr=subprocess.DEVNULL).decode('utf-8', 'replace')
+        for line in output.splitlines():
+            if 'USB PnP Sound Device' in line:
+                match = re.match(r'card ([0-9]+):', line)
+                if match:
+                    return 'hw:%s,0' % match.group(1)
+    except Exception:
+        pass
+
+    return 'hw:1,0'
+
+
 def open_capture():
-    cmd = ['arecord', '-D', 'hw:1,0', '-f', 'S16_LE', '-r', str(CAPTURE_RATE), '-c', str(CHANNELS), '-t', 'raw']
+    device = find_capture_device()
+    log_event('capture-open device=%s usbid=%s' % (device, CAPTURE_USBID))
+    cmd = ['arecord', '-D', device, '-f', 'S16_LE', '-r', str(CAPTURE_RATE), '-c', str(CHANNELS), '-t', 'raw']
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 

@@ -1,7 +1,30 @@
 #!/bin/sh
+
+find_usb_audio_card() {
+    target="$1"
+    for usbid_file in /proc/asound/card[0-9]*/usbid; do
+        [ -r "$usbid_file" ] || continue
+        usbid=$(cat "$usbid_file" 2>/dev/null | tr 'A-F' 'a-f')
+        [ "$usbid" = "$target" ] || continue
+        echo "$usbid_file" | sed -n 's/.*card\([0-9][0-9]*\).*/\1/p'
+        return 0
+    done
+    return 1
+}
+
 case "$1" in
   start)
     /usr/sbin/alsactl restore >/dev/null 2>&1 || true
+
+    mic_card=$(find_usb_audio_card 08bb:2902)
+    if [ -n "$mic_card" ]; then
+        amixer -q -c "$mic_card" sset Mic 12 >/dev/null 2>&1 || true
+    fi
+
+    speaker_card=$(find_usb_audio_card 1b3f:2008)
+    if [ -n "$speaker_card" ]; then
+        amixer -q -c "$speaker_card" sset Speaker 80% >/dev/null 2>&1 || true
+    fi
     ;;
 esac
 exit 0
