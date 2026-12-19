@@ -3,10 +3,12 @@ import audioop
 import collections
 import glob
 import json
+import math
 import os
 import queue
 import re
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -33,10 +35,17 @@ DEBUG_WAV = os.environ.get('VAD_DEBUG_WAV', '')
 RULE_ENGINE_ENABLED = os.environ.get('RULE_ENGINE', '1') != '0'
 CAPTURE_DEVICE_OVERRIDE = os.environ.get('ASR_CAPTURE_DEVICE', '')
 CAPTURE_USBID = os.environ.get('ASR_CAPTURE_USBID', '08bb:2902').lower()
+PLAYBACK_DEVICE_OVERRIDE = os.environ.get('ASR_PLAYBACK_DEVICE', '')
+PLAYBACK_USBID = os.environ.get('ASR_PLAYBACK_USBID', '1b3f:2008').lower()
+FEEDBACK_AUDIO_ENABLED = os.environ.get('FEEDBACK_AUDIO', '1') != '0'
+FEEDBACK_RATE = 16000
+FEEDBACK_DIR = '/tmp'
 
 work_queue = queue.Queue(maxsize=3)
 running = True
 rule_engine = None
+playback_lock = threading.Lock()
+playback_muted_until = 0.0
 
 
 def init_rule_engine():
@@ -117,8 +126,10 @@ def recognition_worker():
                 if rule_engine is not None:
                     try:
                         rec['rule_result'] = rule_engine.process(text)
+                        play_rule_feedback(rec['rule_result'])
                     except Exception as e:
                         rec['rule_error'] = str(e)
+                        play_feedback('error')
                 line = json.dumps(rec, ensure_ascii=False)
                 print(line, flush=True)
                 try:
@@ -143,20 +154,28 @@ def recognition_worker():
             work_queue.task_done()
 
 
-def find_capture_device():
-    if CAPTURE_DEVICE_OVERRIDE:
-        return CAPTURE_DEVICE_OVERRIDE
-
+def find_usb_audio_card(target_usbid):
+    target_usbid = target_usbid.lower()
     for usbid_path in sorted(glob.glob('/proc/asound/card[0-9]*/usbid')):
         try:
             with open(usbid_path, 'r') as f:
                 usbid = f.read().strip().lower()
         except Exception:
             continue
-        if usbid == CAPTURE_USBID:
+        if usbid == target_usbid:
             match = re.search(r'/card([0-9]+)/', usbid_path)
             if match:
-                return 'hw:%s,0' % match.group(1)
+                return match.group(1)
+    return ''
+
+
+def find_capture_device():
+    if CAPTURE_DEVICE_OVERRIDE:
+        return CAPTURE_DEVICE_OVERRIDE
+
+    card = find_usb_audio_card(CAPTURE_USBID)
+    if card:
+        return 'hw:%s,0' % card
 
     try:
         output = subprocess.check_output(['arecord', '-l'], stderr=subprocess.DEVNULL).decode('utf-8', 'replace')
@@ -169,6 +188,108 @@ def find_capture_device():
         pass
 
     return 'hw:1,0'
+
+
+def find_playback_device():
+    if PLAYBACK_DEVICE_OVERRIDE:
+        return PLAYBACK_DEVICE_OVERRIDE
+    card = find_usb_audio_card(PLAYBACK_USBID)
+    if card:
+        return 'plughw:%s,0' % card
+    return 'plughw:1,0'
+
+
+def append_tone(frames, frequency, duration_ms):
+    total = int(FEEDBACK_RATE * duration_ms / 1000)
+    fade = max(1, int(FEEDBACK_RATE * 0.008))
+    amplitude = int(32767 * 0.24)
+    for index in range(total):
+        if frequency <= 0:
+            value = 0
+        else:
+            envelope = min(1.0, float(index) / fade, float(total - index) / fade)
+            value = int(amplitude * envelope * math.sin(2.0 * math.pi * frequency * index / FEEDBACK_RATE))
+        frames.extend(struct.pack('<h', value))
+
+
+def ensure_feedback_tones():
+    specs = {
+        'ack': [(880, 90)],
+        'ok': [(660, 70), (0, 35), (990, 90)],
+        'error': [(220, 170)],
+    }
+    paths = {}
+    for kind, parts in specs.items():
+        path = os.path.join(FEEDBACK_DIR, 'vad-feedback-%s.wav' % kind)
+        paths[kind] = path
+        if os.path.exists(path):
+            continue
+        frames = bytearray()
+        for frequency, duration_ms in parts:
+            append_tone(frames, frequency, duration_ms)
+        try:
+            with wave.open(path, 'wb') as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(FEEDBACK_RATE)
+                wav.writeframes(bytes(frames))
+        except Exception as e:
+            print('feedback-tone-error: %s' % e, file=sys.stderr, flush=True)
+    return paths
+
+
+def wav_duration(path):
+    try:
+        with wave.open(path, 'rb') as wav:
+            rate = wav.getframerate()
+            if rate <= 0:
+                return 0.0
+            return float(wav.getnframes()) / rate
+    except Exception:
+        return 0.0
+
+
+def mark_playback_muted(duration):
+    global playback_muted_until
+    if duration <= 0:
+        return
+    deadline = time.time() + duration + 0.45
+    with playback_lock:
+        if deadline > playback_muted_until:
+            playback_muted_until = deadline
+
+
+def playback_is_muted():
+    with playback_lock:
+        return time.time() < playback_muted_until
+
+
+def play_feedback(kind):
+    if not FEEDBACK_AUDIO_ENABLED:
+        return
+    try:
+        path = ensure_feedback_tones().get(kind)
+        if not path or not os.path.exists(path):
+            return
+        device = find_playback_device()
+        proc = subprocess.Popen(
+            ['aplay', '-q', '-D', device, path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        if proc is not None:
+            mark_playback_muted(wav_duration(path))
+    except Exception as e:
+        print('feedback-error: %s' % e, file=sys.stderr, flush=True)
+
+
+def play_rule_feedback(result):
+    if not isinstance(result, dict):
+        return
+    status = result.get('status')
+    if status in ('executed', 'already_in_state'):
+        play_feedback('ok')
+    elif result.get('failures') or result.get('device') or result.get('action'):
+        play_feedback('error')
 
 
 def open_capture():
@@ -232,6 +353,14 @@ def main():
                 silence_frames = 0
                 segment = []
 
+            if playback_is_muted():
+                prebuf.clear()
+                in_speech = False
+                hot_frames = 0
+                silence_frames = 0
+                segment = []
+                continue
+
             if not in_speech:
                 prebuf.append(data)
                 if rms < threshold:
@@ -271,6 +400,7 @@ def main():
                                 except Exception as e:
                                     log_event('debug-wav-error: %s' % e)
                             work_queue.put_nowait((path, duration, time.time(), debug_path))
+                            play_feedback('ack')
                         except queue.Full:
                             print('asr-queue-full drop segment', file=sys.stderr, flush=True)
                             try:

@@ -14,12 +14,17 @@ USB microphone native 48 kHz capture
 → ASR-error tolerant command normalization
 → ruleintel.action Planner/Executor
 → simulated action event or /opt/device-action.sh
+→ USB speaker acknowledgement / success / failure feedback
 ```
 
-The design goal is an **offline voice gateway**: no cloud ASR, no LLM, no
-continuous full transcription. The board continuously samples audio at low
-cost, but only speech-like segments trigger neural ASR. Fixed smart-home
-commands are constrained by deterministic aliases and ruleintel action rules.
+The design goal is an **offline-first voice box and smart-home host**: no cloud
+ASR and no continuous full transcription. Core smart-home control is local and
+deterministic. Optional trusted-network or user-configured LLM fallback may be
+added later for weather, encyclopedia questions and open chat, but that layer
+must not bypass the rule engine for device control. The board continuously
+samples audio at low cost, but only speech-like segments trigger neural ASR.
+Fixed smart-home commands are constrained by deterministic aliases and
+ruleintel action rules.
 
 ## Layout
 
@@ -50,11 +55,37 @@ Important board paths after deployment:
 |---|---|
 | `他开客厅灯` | `turn_on living_room_light` |
 | `打开客客客厅灯` | `turn_on living_room_light` |
+| `大开客厅等` | `turn_on living_room_light` |
 | `管壁客厅灯` | `turn_off living_room_light` |
 | `关壁客厅灯` | `turn_off living_room_light` |
 | `关闭客厅灯` | `turn_off living_room_light` |
 
 `你好今天天气怎么样` is not a device command and must not execute an action.
+
+## Audio feedback and USB device coexistence
+
+The USB speaker is selected by USB ID `1b3f:2008`; the original USB microphone
+is selected by USB ID `08bb:2902`. This avoids hard-coding ALSA card numbers,
+because the card order changes when both devices are attached. In the current
+topology the speaker is normally `plughw:1,0` and the microphone is normally
+`hw:2,0`.
+
+`vad_asr_service.py` generates short feedback WAVs in `/tmp` and plays them
+through the USB speaker:
+
+- `ack`: speech segment accepted for recognition;
+- `ok`: rule action executed or already in the desired state;
+- `error`: a device/action was recognized but execution or validation failed.
+
+Set `FEEDBACK_AUDIO=0` to disable this behavior. `ASR_CAPTURE_DEVICE`,
+`ASR_CAPTURE_USBID`, `ASR_PLAYBACK_DEVICE` and `ASR_PLAYBACK_USBID` can be used
+to override automatic device selection.
+
+Playback is half-duplex protected: audio played through this service suppresses
+VAD input for the duration of the WAV plus a short tail. This prevents the box
+from recognizing its own prompts as commands. External `aplay` playback bypasses
+that protection, so future voice/TTS output should use the same internal
+playback path.
 
 ## Execution boundary
 

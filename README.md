@@ -2,14 +2,14 @@
 
 > **Downstream embedded distribution / 下游嵌入式衍生仓库**
 >
-> This repository is an offline voice-box / offline voice-gateway project for the MYIR
+> This repository is an offline-first voice-box / smart-home host project for the MYIR
 > MYD-YT113i / Allwinner T113-i board. It is based on
 > `highhandli/rule-intelligence`, implementation `implementations/devin_r7`.
 >
-> 本仓库是面向 MYIR MYD-YT113i / Allwinner T113-i 开发板的**离线语音盒子/离线语音网关**项目，
+> 本仓库是面向 MYIR MYD-YT113i / Allwinner T113-i 开发板的**离线优先语音盒子/智能家居主机**项目，
 > 衍生自 `highhandli/rule-intelligence` 的 `implementations/devin_r7`。
-> 目标是在无云、无大模型、低功耗的本地硬件上完成语音分段识别、固定命令容错、
-> 规则决策和家居设备控制。
+> 目标是在低成本本地硬件上完成语音分段识别、固定命令容错、规则决策、声音反馈和家居设备控制。
+> 核心设备控制保持离线和确定性；天气、百科、开放聊天等能力可以后续通过用户配置的可信来源或 LLM 扩展。
 >
 > **Downstream repository / 下游仓库**:
 > `https://github.com/highhandli/rule-intelligence-offline-voice-box`
@@ -54,6 +54,8 @@ The downstream implementation lives in [`embedded/t113/`](embedded/t113/) and cu
 - conv-emformer int8 / Zipformer ncnn 模型启动脚本；
 - fixed-command normalization and ASR-error tolerance for smart-home control；
 - `ruleintel.action` Planner/Executor integration;
+- USB speaker feedback for command acknowledgement, success and failure;
+- stable USB audio device selection by USB VID:PID when microphone and speaker coexist;
 - boot scripts for CPU frequency, Wi-Fi, USB audio, mixer restore and ASR service；
 - deployment notes and validation records.
 
@@ -64,7 +66,23 @@ USB microphone 48 kHz
 → ASR-error tolerant command normalization
 → ruleintel.action Planner/Executor
 → device action event or real device hook
+→ USB speaker acknowledgement / success / failure feedback
 ```
+
+## Product direction / 产品方向
+
+The intended product is not a general-purpose chatbot and not a clone of
+HomeAssistant. It is a low-cost, offline-first, explainable Chinese smart-home
+voice host: core device control remains local and deterministic, while optional
+network knowledge or user-configured LLM providers can be added as a separate
+fallback layer. LLM output must never bypass the rule engine for real device
+control.
+
+目标产品不是通用聊天机器人，也不是简单复制 HomeAssistant，而是低成本、
+离线优先、可解释的中文智能家居语音主机。核心设备控制保持本地、确定性和
+可审计；天气、百科、开放聊天等能力后续可以作为独立的可选扩展层，由用户
+配置可信来源或 LLM。LLM 的输出不能直接控制真实设备，任何设备动作都必须
+重新经过规则引擎校验和确认。
 
 ## Downstream/upstream discipline / 双向流动纪律
 
