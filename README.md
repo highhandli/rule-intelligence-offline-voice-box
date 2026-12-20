@@ -65,7 +65,9 @@ The downstream implementation lives in [`embedded/t113/`](embedded/t113/) and cu
 - USB speaker feedback for command acknowledgement, success and failure;
 - stable USB audio device selection by USB VID:PID when microphone and speaker coexist;
 - boot scripts for CPU frequency, Wi-Fi, USB audio, mixer restore and ASR service；
-- deployment notes and validation records.
+- deployment notes and validation records:
+  [English deployment guide](embedded/t113/docs/MYD-YT113i-deployment-guide-en.md) ·
+  [中文详细部署记录](embedded/t113/docs/MYD-YT113i-语音识别部署记录-2026-12-16.md).
 
 ```text
 USB microphone 48 kHz

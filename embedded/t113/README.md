@@ -37,6 +37,15 @@ scripts/                 sherpa-ncnn model invocation helpers and hotword notes
 docs/                    deployment and measurement records
 ```
 
+Deployment documentation:
+
+- English deployment guide: [`docs/MYD-YT113i-deployment-guide-en.md`](docs/MYD-YT113i-deployment-guide-en.md)
+- 中文详细部署记录（含实测数据与历史）：[`docs/MYD-YT113i-语音识别部署记录-2026-12-16.md`](docs/MYD-YT113i-语音识别部署记录-2026-12-16.md)
+
+Note: `embedded/t113/vad_asr_service.py` is the single canonical VAD service
+source. A stale duplicate previously existed under `voice_control/` and has
+been removed to avoid deploying the wrong copy.
+
 Important board paths after deployment:
 
 ```text

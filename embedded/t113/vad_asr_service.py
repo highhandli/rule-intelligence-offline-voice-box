@@ -144,6 +144,7 @@ def recognition_worker():
                         print('hook-error: %s' % e, file=sys.stderr, flush=True)
             else:
                 print('asr-empty duration=%.2f' % duration, flush=True)
+                log_event('asr-empty duration=%.2f latency=%.2f' % (duration, time.time() - created))
         except Exception as e:
             print('asr-error: %s' % e, file=sys.stderr, flush=True)
         finally:
