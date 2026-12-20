@@ -88,15 +88,19 @@ from recognizing its own prompts as commands. External `aplay` playback bypasses
 that protection, so future voice/TTS output should use the same internal
 playback path.
 
-## Assistant name and command/rule boundary
+## Product/assistant names and command/rule boundary
 
-The assistant persona is **小律**. `home_voice_rules.json` currently defines the
-preset Chinese wake phrases `小律小律` and `小律同学`, plus the English wake
-phrase **“Hey Ruley”** for the English persona **Ruley**. Observed ASR-error
-aliases include `小丽小丽` for Chinese and forms such as `hey truly` or
-`hey really` for English. This remains a text-level normalization layer, not an
-acoustic KWS frontend; `wake_required` therefore remains `false` by default until
-a real KWS model is validated.
+The product/box name is **Ruleling**, a little rule keeper for the home. The
+assistant persona inside the box is **小律**. `home_voice_rules.json` currently
+defines the preset Chinese wake phrases `小律小律` and `小律同学`, plus the
+English wake phrase **“Hey Ruley”** for the current English persona **Ruley**.
+Ruleling is the product name; Ruley is only the presently implemented English
+wake persona. A possible future migration to **“Hey Ruleling”** has not been
+implemented or regression-tested. Observed ASR-error aliases include `小丽小丽`
+for Chinese and forms such as `hey truly` or `hey really` for English. This
+remains a text-level normalization layer, not an acoustic KWS frontend;
+`wake_required` therefore remains `false` by default until a real KWS model is
+validated.
 
 The adapter now separates immediate commands from persistent-rule candidates:
 

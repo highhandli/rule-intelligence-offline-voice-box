@@ -1,12 +1,13 @@
-# T113 Offline Voice Box / T113 离线语音盒子
+# Ruleling — T113 Offline Voice Box / T113 离线语音盒子
 
 > **Downstream embedded distribution / 下游嵌入式衍生仓库**
 >
-> This repository is an offline-first voice-box / smart-home host project for the MYIR
-> MYD-YT113i / Allwinner T113-i board. It is based on
+> **Ruleling** is the product name for this offline-first voice-box / smart-home
+> host project for the MYIR MYD-YT113i / Allwinner T113-i board. It is based on
 > `highhandli/rule-intelligence`, implementation `implementations/devin_r7`.
 >
-> 本仓库是面向 MYIR MYD-YT113i / Allwinner T113-i 开发板的**离线优先语音盒子/智能家居主机**项目，
+> **Ruleling** 是本项目的正式产品名，可理解为“家庭规则的小守护者”。本仓库面向
+> MYIR MYD-YT113i / Allwinner T113-i 开发板，是**离线优先语音盒子/智能家居主机**项目，
 > 衍生自 `highhandli/rule-intelligence` 的 `implementations/devin_r7`。
 > 目标是在低成本本地硬件上完成语音分段识别、固定命令容错、规则决策、声音反馈和家居设备控制。
 > 核心设备控制保持离线和确定性；天气、百科、开放聊天等能力可以后续通过用户配置的可信来源或 LLM 扩展。
@@ -92,16 +93,29 @@ control.
 配置可信来源或 LLM。LLM 的输出不能直接控制真实设备，任何设备动作都必须
 重新经过规则引擎校验和确认。
 
-项目的语音助手小名定为**小律**，默认唤醒词候选为“小律小律”和“小律同学”。
+产品名定为 **Ruleling**。它面向用户和硬件产品，表达“家庭规则的小守护者”；
+`pattern` 仍保留为内部模式引擎、规则解析和协议设计中的技术概念，而不是
+消费者需要理解的品牌名。Ruleling 与语音助手人格“小律”相互关联，但两者不是
+同一层概念：Ruleling 是产品/盒子，小律是住在盒子里的助手人格。
+
+The product name is **Ruleling** — a little rule keeper for the home. `pattern`
+remains an internal engine and protocol concept rather than the consumer-facing
+brand. Ruleling is the product/box; `小律` is the assistant persona inside it.
+
+项目的语音助手人格定为**小律**，默认唤醒词候选为“小律小律”和“小律同学”。
 面向英文用户的称谓是 **Ruley**，英文唤醒词是 **“Hey Ruley”**；
 它来自 rule，既对应“小律”的规则含义，也比常见词组 `Hey Rule` 更不容易误唤醒。
 当前实现是文本级归一化和误识别兼容，不是声学 KWS。开源版计划提供少量经过验证的
 中英文预设唤醒词；自定义唤醒词后续更适合作为商业版模型训练、签名和授权能力，
 而不是简单开放一个未验证的文本配置。
 
-For English-speaking users, the assistant persona is **Ruley** and the wake phrase
-is **“Hey Ruley”**. The current implementation is a validated text-level
-compatibility layer; a real acoustic KWS model remains a separate milestone.
+For English-speaking users, the assistant persona is currently **Ruley** and the
+implemented wake phrase is **“Hey Ruley”**. This is intentionally unchanged for
+now: **Ruleling** is the product/box name, while **Ruley** is the current English
+assistant persona. Whether the wake phrase should migrate to **“Hey Ruleling”**
+is a separate acoustic, branding and regression-testing decision. The current
+implementation is a validated text-level compatibility layer; a real acoustic KWS
+model remains a separate milestone.
 
 “小律”的关键能力边界是把普通立即命令和持久自动化规则区分开：
 
