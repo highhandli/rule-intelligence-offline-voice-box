@@ -43,8 +43,13 @@ configuration and integration glue.
 `ncnn`、ALSA、模型文件以及未来接入的 KWS/TTS 组件都保留其各自上游许可证。
 本仓库不再分发这些二进制或模型权重，只包含启动脚本、配置和集成代码。
 
-See [`LICENSING.md`](LICENSING.md) for the component boundary.
-组件边界详见 [`LICENSING.md`](LICENSING.md)。
+See [`LICENSING.md`](LICENSING.md) for the component boundary, including the
+separate treatment of software, public evaluation data, full training corpora,
+and signed wake-word/model packages.
+
+组件、数据与模型包边界详见 [`LICENSING.md`](LICENSING.md)。简要策略是：公开小规模
+评估/测试数据，完整训练语料和自定义唤醒词模型包保留为商业授权资产；语音数据
+还必须满足知情同意和隐私要求。
 
 ## Embedded scope / 嵌入式范围
 
