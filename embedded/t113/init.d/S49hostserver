@@ -1,0 +1,45 @@
+#!/bin/sh
+
+PIDFILE=/var/run/host-server.pid
+SERVICE=/opt/host_server.py
+
+case "$1" in
+  start)
+	printf "Starting host http server: "
+
+	if [ -f $PIDFILE ] && kill -0 $(cat $PIDFILE) 2>/dev/null; then
+		echo "already running"
+		exit 0
+	fi
+	rm -f $PIDFILE
+
+	start-stop-daemon -S -b -m -p $PIDFILE -x /usr/bin/env -- \
+		python3 $SERVICE
+
+	sleep 1
+	if [ -f $PIDFILE ] && kill -0 $(cat $PIDFILE) 2>/dev/null; then
+		echo "OK"
+	else
+		echo "FAIL"
+		exit 1
+	fi
+	;;
+  stop)
+	printf "Stopping host http server: "
+	if [ -f $PIDFILE ]; then
+		start-stop-daemon -K -p $PIDFILE 2>/dev/null
+		rm -f $PIDFILE
+	fi
+	echo "OK"
+	;;
+  restart|reload)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+  *)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+esac
+
+exit 0

@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "controllers": {
+    "esp32s3_panel_01": {
+      "controller_type": "esp32s3",
+      "transport": "wifi",
+      "protocol": "dop_http_json_v1",
+      "base_url": "http://192.168.0.20"
+    }
+  },
+  "devices": {
+    "living_room_light": {
+      "controller_id": "esp32s3_panel_01",
+      "device_type": "light",
+      "zone_id": "living_room",
+      "display_name": "客厅灯",
+      "risk_level": "low"
+    },
+    "bedroom_light": {
+      "controller_id": "esp32s3_panel_01",
+      "device_type": "light",
+      "zone_id": "bedroom",
+      "display_name": "卧室灯",
+      "risk_level": "low"
+    },
+    "living_room_fan": {
+      "controller_id": "esp32s3_panel_01",
+      "device_type": "fan",
+      "zone_id": "living_room",
+      "display_name": "客厅风扇",
+      "risk_level": "low"
+    },
+    "front_door": {
+      "controller_id": "esp32s3_panel_01",
+      "device_type": "door",
+      "zone_id": "entrance",
+      "display_name": "入户门",
+      "risk_level": "medium"
+    },
+    "bedroom_window": {
+      "controller_id": "esp32s3_panel_01",
+      "device_type": "window",
+      "zone_id": "bedroom",
+      "display_name": "卧室窗",
+      "risk_level": "low"
+    },
+    "light_sensor_01": {
+      "controller_id": "esp32s3_panel_01",
+      "device_type": "sensor",
+      "zone_id": "living_room",
+      "display_name": "光照传感器",
+      "risk_level": "low"
+    },
+    "th_sensor_01": {
+      "controller_id": "esp32s3_panel_01",
+      "device_type": "sensor",
+      "zone_id": "living_room",
+      "display_name": "温湿度传感器",
+      "risk_level": "low"
+    }
+  }
+}
