@@ -32,7 +32,7 @@ DEFAULT_CONFIG = {
         'name': '小律',
         'wake_required': False,
         'wake_words': ['小律小律', '小律同学', 'Hey Ruley'],
-        'wake_aliases': ['小丽小丽', '小丽同学', '小绿小绿', '小绿同学', '小路小路', '小吕小吕', '小理小理', 'hey really', 'hey truly', 'hey ruly', 'hey rouly', 'hey ruler', 'hey rulie', 'hey ruli', 'hey rulee'],
+        'wake_aliases': ['小丽小丽', '小丽同学', '小绿小绿', '小绿同学', '小路小路', '小吕小吕', '小理小理', 'hey really', 'hey truly', 'hey ruly', 'hey rouly', 'hey ruler', 'hey rulie', 'hey ruli', 'hey rulee', '小弟兄弟', '小月贤弟', '小弟小第', '小第小弟'],
         'allow_custom_wake_word': False,
         'presets': [
             {'name': '小律', 'wake_words': ['小律小律', '小律同学']},
@@ -72,7 +72,7 @@ DEFAULT_CONFIG = {
         'living_room_fan': {
             'name': '客厅风扇',
             'type': 'fan',
-            'aliases': ['客厅风扇', '客厅的风扇', '风扇', '电扇', '客厅电扇'],
+            'aliases': ['客厅风扇', '客厅的风扇', '风扇', '电扇', '客厅电扇', '封丧', '封杀', '封山', '封扇', '客厅封丧', '客厅封杀', '客厅封山', '丰山', '风山', '风沙', '风杀', '风丧', '风善', '丰沙', '丰杀'],
         },
         'front_door': {
             'name': '入户门',
