@@ -69,6 +69,17 @@ The downstream implementation lives in [`embedded/t113/`](embedded/t113/) and cu
   [English deployment guide](embedded/t113/docs/MYD-YT113i-deployment-guide-en.md) ·
   [中文详细部署记录](embedded/t113/docs/MYD-YT113i-语音识别部署记录-2026-12-16.md).
 
+## DOP device protocol / DOP 设备协议
+
+The downstream device protocol is specified for vendors in [`docs/`](docs/):
+
+- [DOP 设备协议核心规范](docs/dop-specification.md) — 传输无关的设备抽象：能力三元组、
+  三层回执（protocol/business/execution）、事件流、生命周期、网关级联组合规则；
+- [DOP 传输绑定规范](docs/dop-transport-bindings.md) — HTTP（已验证）、UART 帧（原型）、
+  Modbus 转换（已规范）三种绑定及厂商实现检查单。
+
+每节标注 `[已验证]` / `[已规范未实现]` / `[草案]` 实现状态——诚实的实现状态比超前的文档更重要。
+
 ```text
 USB microphone 48 kHz
 → Python VAD segmentation
