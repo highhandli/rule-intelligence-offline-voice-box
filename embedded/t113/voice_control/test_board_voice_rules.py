@@ -163,6 +163,22 @@ print(json.dumps({
 if device_first_result.get('action') != 'turn_off' or device_first_result.get('status') == 'unclear_command_prefix':
     failures.append({'input': '客厅灯关闭', 'status': device_first_result.get('status')})
 
+for vocab_input, vocab_device in (
+    ('打开客厅风扇', 'living_room_fan'),
+    ('关闭风扇', 'living_room_fan'),
+    ('打开入户门', 'front_door'),
+    ('打开卧室窗', 'bedroom_window'),
+):
+    vocab_result = fallback.process(vocab_input)
+    print(json.dumps({
+        'input': vocab_input,
+        'status': vocab_result.get('status'),
+        'device': vocab_result.get('device'),
+        'executed': vocab_result.get('executed'),
+    }, ensure_ascii=False, sort_keys=True))
+    if vocab_result.get('device') != vocab_device or vocab_result.get('status') in ('device_confirm_required', 'incomplete_command'):
+        failures.append({'input': vocab_input, 'status': vocab_result.get('status')})
+
 for fuzzy_input in ('打开客厅铃', '打开客厅登'):
     fuzzy_result = fallback.process(fuzzy_input)
     print(json.dumps({

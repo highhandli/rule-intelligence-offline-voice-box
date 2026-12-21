@@ -34,6 +34,8 @@ SEMANTIC_ACTIONS = {
     'query_status': ('query_status', None),
 }
 
+OPEN_CLOSE_TYPES = ('door', 'window', 'curtain', 'gate', 'valve')
+
 EXECUTING_STATES = set(['done', 'executing'])
 
 
@@ -154,11 +156,16 @@ class DopHttpDeviceAdapter(object):
         return data or {'events': []}
 
     @staticmethod
-    def map_semantic_action(action, value=None):
+    def map_semantic_action(action, value=None, device_type=None):
         if action not in SEMANTIC_ACTIONS:
             return None, None, 'unsupported_action'
         mapped, fixed_target = SEMANTIC_ACTIONS[action]
         if fixed_target is not None:
+            if device_type in OPEN_CLOSE_TYPES:
+                if fixed_target == 'on':
+                    fixed_target = 'open'
+                elif fixed_target == 'off':
+                    fixed_target = 'closed'
             return mapped, fixed_target, None
         if action == 'set_state':
             if value in (True, '1', 1, 'on', 'true'):
@@ -172,7 +179,7 @@ class DopHttpDeviceAdapter(object):
         binding, controller, err = self.device_binding(device_id)
         if err:
             return self._local_failure(device_id, action, 'business_status', err, err)
-        mapped_action, target_state, map_err = self.map_semantic_action(action, value)
+        mapped_action, target_state, map_err = self.map_semantic_action(action, value, device_type=binding.get('device_type') or binding.get('type'))
         if map_err:
             return self._local_failure(device_id, action, 'business_status', map_err, map_err)
 
