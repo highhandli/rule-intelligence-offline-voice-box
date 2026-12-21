@@ -163,6 +163,16 @@ print(json.dumps({
 if device_first_result.get('action') != 'turn_off' or device_first_result.get('status') == 'unclear_command_prefix':
     failures.append({'input': '客厅灯关闭', 'status': device_first_result.get('status')})
 
+for fuzzy_input in ('打开客厅铃', '打开客厅登'):
+    fuzzy_result = fallback.process(fuzzy_input)
+    print(json.dumps({
+        'input': fuzzy_input,
+        'status': fuzzy_result.get('status'),
+        'executed': fuzzy_result.get('executed'),
+    }, ensure_ascii=False, sort_keys=True))
+    if fuzzy_result.get('status') != 'device_confirm_required' or fuzzy_result.get('executed'):
+        failures.append({'input': fuzzy_input, 'status': fuzzy_result.get('status')})
+
 open_result = fallback.process('你好今天天气怎么样')
 print(json.dumps({
     'input': '你好今天天气怎么样',

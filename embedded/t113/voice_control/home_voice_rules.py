@@ -690,6 +690,19 @@ class HomeVoiceRuleEngine(object):
                 })
                 return result
 
+            if (device.get('distance') or 0) > 0:
+                device_name = self.config['devices'][device['device']].get('name', device['device'])
+                result.update({
+                    'status': 'device_confirm_required',
+                    'executed': False,
+                    'device': device['device'],
+                    'action_candidate': action['action'],
+                    'device_match': device,
+                    'action_match': action,
+                    'response_text': '设备名称不完全匹配，你是想说%s吗？为安全起见不直接执行' % device_name,
+                })
+                return result
+
             command = self._execute_command(device['device'], action['action'], raw, command_text)
             command['engine'] = 'ruleintel-action-layer'
             command['device_match'] = device
