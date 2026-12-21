@@ -17,6 +17,10 @@ on:
         description: sherpa-ncnn git ref to build
         required: true
         default: v2.1.10
+      beam_paths:
+        description: num_active_paths for modified_beam_search (hotwords need ~8)
+        required: true
+        default: '8'
 
 permissions:
   contents: read
@@ -42,6 +46,18 @@ jobs:
           repository: k2-fsa/sherpa-ncnn
           ref: ${{ inputs.sherpa_ncnn_ref }}
           path: sherpa-ncnn
+
+      - name: Patch CLI for beam width
+        shell: bash
+        run: |
+          set -ex
+          cd sherpa-ncnn
+          # The stock CLI exposes hotwords_file/score but not num_active_paths.
+          # Hotword biasing needs a wider beam (validated: beam 4 prunes hotword
+          # paths before the boost can help; beam 8 works). Patch it in.
+          sed -i "s|config.feat_config.sampling_rate = expected_sampling_rate;|config.decoder_config.num_active_paths = ${{ inputs.beam_paths }};\n  config.feat_config.sampling_rate = expected_sampling_rate;|" \
+            sherpa-ncnn/csrc/sherpa-ncnn.cc
+          grep -n "num_active_paths" sherpa-ncnn/csrc/sherpa-ncnn.cc
 
       - name: Build
         shell: bash
