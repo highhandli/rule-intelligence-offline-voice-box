@@ -1,110 +1,36 @@
-# Cross-compile sherpa-ncnn for ARMv7 hard-float (linux-gnueabihf).
-#
-# Produces static binaries with hotword support (>= 2.1.x) for the T113 box.
-# The official sherpa-ncnn releases only ship Android/Windows/wasm artifacts,
-# so this workflow follows the upstream documented embedded-linux flow:
-# https://k2-fsa.github.io/sherpa/ncnn/install/arm-embedded-linux.html
-#
-# Trigger manually (workflow_dispatch), download the artifact, then push
-# install/bin/sherpa-ncnn to the board as /opt/ncnn/sherpa-ncnn-hw.
-
 name: build-sherpa-ncnn-armv7
+
+# Thin shell — all build logic lives in ci/build-sherpa-ncnn-armv7.sh so that
+# iterating on build fixes only needs repo-scoped push permissions.
 
 on:
   workflow_dispatch:
     inputs:
-      sherpa_ncnn_ref:
-        description: sherpa-ncnn git ref to build
+      ref:
+        description: 'sherpa-ncnn git ref (tag or branch)'
         required: true
-        default: v2.1.10
+        default: 'master'
       beam_paths:
-        description: num_active_paths for modified_beam_search (hotwords need ~8)
+        description: 'num_active_paths patched into sherpa-ncnn CLI (hotword beam width)'
         required: true
         default: '8'
-
-permissions:
-  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Download cross toolchain
-        shell: bash
-        run: |
-          set -ex
-          git lfs install 2>/dev/null || true
-          git clone --depth 1 https://huggingface.co/csukuangfj/arm-linux-gcc toolchain-src
-          mkdir -p "$GITHUB_WORKSPACE/toolchain"
-          tar xvf toolchain-src/gcc-arm-8.3-2019.03-x86_64-arm-linux-gnueabihf.tar.xz \
-            --strip-components 1 -C "$GITHUB_WORKSPACE/toolchain"
-          "$GITHUB_WORKSPACE/toolchain/bin/arm-linux-gnueabihf-gcc" --version
+      - uses: actions/checkout@v4
 
-      - name: Checkout sherpa-ncnn
-        uses: actions/checkout@v4
+      - name: Install qemu for smoke test
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
+
+      - name: Build (logic in ci/build-sherpa-ncnn-armv7.sh)
+        env:
+          SHERPA_NCNN_REF: ${{ inputs.ref }}
+          BEAM_PATHS: ${{ inputs.beam_paths }}
+        run: bash ci/build-sherpa-ncnn-armv7.sh
+
+      - uses: actions/upload-artifact@v4
         with:
-          repository: k2-fsa/sherpa-ncnn
-          ref: ${{ inputs.sherpa_ncnn_ref }}
-          path: sherpa-ncnn
-
-      - name: Patch CLI for beam width
-        shell: bash
-        run: |
-          set -ex
-          cd sherpa-ncnn
-          # The stock CLI exposes hotwords_file/score but not num_active_paths.
-          # Hotword biasing needs a wider beam (validated: beam 4 prunes hotword
-          # paths before the boost can help; beam 8 works). Patch it in.
-          sed -i "s|config.feat_config.sampling_rate = expected_sampling_rate;|config.decoder_config.num_active_paths = ${{ inputs.beam_paths }};\n  config.feat_config.sampling_rate = expected_sampling_rate;|" \
-            sherpa-ncnn/csrc/sherpa-ncnn.cc
-          grep -n "num_active_paths" sherpa-ncnn/csrc/sherpa-ncnn.cc
-
-      - name: Build
-        shell: bash
-        run: |
-          set -ex
-          export PATH="$GITHUB_WORKSPACE/toolchain/bin:$PATH"
-          cd sherpa-ncnn
-          # Mirrors build-arm-linux-gnueabihf.sh from upstream, with static
-          # linking added so the binaries do not depend on the exact glibc
-          # version present on the target board.
-          dir=build-arm-linux-gnueabihf
-          mkdir -p $dir
-          cd $dir
-          if [ ! -f alsa-lib/src/.libs/libasound.so ]; then
-            git clone --depth 1 --branch v1.2.12 https://github.com/alsa-project/alsa-lib
-            pushd alsa-lib
-            CC=arm-linux-gnueabihf-gcc ./gitcompile --host=arm-linux-gnueabihf
-            popd
-          fi
-          export CPLUS_INCLUDE_PATH=$PWD/alsa-lib/include:$CPLUS_INCLUDE_PATH
-          export SHERPA_NCNN_ALSA_LIB_DIR=$PWD/alsa-lib/src/.libs
-          cmake \
-            -DCMAKE_INSTALL_PREFIX=./install \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED_LIBS=OFF \
-            -DSHERPA_NCNN_ENABLE_PYTHON=OFF \
-            -DSHERPA_NCNN_ENABLE_PORTAUDIO=OFF \
-            -DSHERPA_NCNN_ENABLE_JNI=OFF \
-            -DSHERPA_NCNN_ENABLE_BINARY=ON \
-            -DSHERPA_NCNN_ENABLE_TEST=OFF \
-            -DCMAKE_EXE_LINKER_FLAGS=-static \
-            -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-linux-gnueabihf.toolchain.cmake \
-            ..
-          make -j$(nproc)
-          make install/strip
-          ls -la install/bin/
-
-      - name: Smoke test with qemu
-        shell: bash
-        run: |
-          sudo apt-get update && sudo apt-get install -y qemu-user-static
-          cd sherpa-ncnn
-          qemu-arm-static build-arm-linux-gnueabihf/install/bin/sherpa-ncnn 2>&1 | head -5 || true
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: sherpa-ncnn-armv7hf-static
+          name: sherpa-ncnn-armv7-hf
           path: sherpa-ncnn/build-arm-linux-gnueabihf/install/
-          retention-days: 30
