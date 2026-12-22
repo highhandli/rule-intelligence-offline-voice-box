@@ -1605,3 +1605,43 @@ This work is the next planned milestone. Hotword file format for cjkchar models:
 ### 25.5 Recording-chain Pitfall Documented During This Investigation
 
 Direct `arecord` test recordings outside the service produced noise-only audio (no speech captured) even though mixer settings looked correct, while the service's own capture path works reliably. Root cause not yet fully isolated (suspect capture window timing / device contention). Practical consequence: **for recognition-quality experiments, always capture through the production VAD service with `VAD_DEBUG_WAV` enabled** — that audio is guaranteed to be what the recognizer actually processes.
+
+
+### 25.6 Cloud cross-compile landed and final parameters (2026-12-22 update)
+
+The hotword-capable armv7 static binary was cross-compiled via the repo's
+GitHub Actions workflow (`.github/workflows/build-sherpa-ncnn-armv7.yml`,
+build logic in `ci/build-sherpa-ncnn-armv7.sh`) and deployed to
+`/opt/ncnn/sherpa-ncnn-hw`. Key build decisions: ncnn uses its bundled
+simpleomp instead of libgomp (otherwise the fully static link fails); the
+alsa target is skipped entirely (the board uses file-based recognition
+through the VAD service, so sherpa-ncnn-alsa is unnecessary); and
+`num_active_paths=8` is patched into the CLI source at build time.
+
+**Final parameters: hotwords_score 4.0 + num_active_paths 8** (not the
+previously recorded 3.0). Real usage produced audio with weaker acoustic
+evidence than the test samples — same user, same sentence, one marginal
+recording where hw3.0 could not flip "fan" away from the misrecognition
+but hw4.0 could. Higher scores (6.0+) raise hallucination risk; 4.0 is the
+minimum effective dose.
+
+Hotwords file format clarified:
+
+- The canonical sherpa hotwords format is **one word per line, characters
+  separated by spaces** (e.g. the two characters of "fan" separated),
+  because matching runs over tokens.txt units; the python binding drops
+  unspaced lines with `Cannot find ID for hotword`;
+- the master-branch CLI tolerates unspaced lines (greedy internal
+  segmentation against the token table) and produces identical results,
+  but the spaced format remains the correct form — and is what
+  `gen_hotwords.py` emits;
+- the board's `/opt/hotwords.txt` (20 entries) is generated from
+  `home_voice_rules.json` covering wake words, canonical device names,
+  action verbs, room names and type words.
+
+A subtle regression was also fixed: replugging the USB microphone
+re-enumerates the sound cards and **resets capture gain to zero**, while
+S48asr hardcoded `amixer -c 1` which then hit the wrong card — the service
+ended up decoding noise floor. `vad_asr_service.py` now locates the actual
+card by USB id and sets the gain every time capture opens
+(`capture-gain card=N gain=12`), making replugs safe.
