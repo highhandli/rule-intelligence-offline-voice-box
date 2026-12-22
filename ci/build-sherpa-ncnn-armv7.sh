@@ -40,18 +40,15 @@ sed -i "s|config.feat_config.sampling_rate = expected_sampling_rate;|config.deco
 grep -n "num_active_paths" sherpa-ncnn/csrc/sherpa-ncnn.cc \
   || { echo "BEAM PATCH DID NOT APPLY"; exit 1; }
 
-# ---- 3. alsa (for the optional sherpa-ncnn-alsa binary) ----------------
+# ---- 3. alsa: deliberately skipped --------------------------------------
+# sherpa-ncnn-alsa is the live-microphone binary; the board captures audio
+# through the VAD service instead and only needs the file-based sherpa-ncnn
+# binary. Without SHERPA_NCNN_ALSA_LIB_DIR set, cmake skips the alsa target
+# entirely (alsa-lib also has no static build by default, which broke the
+# fully static link).
 dir=build-arm-linux-gnueabihf
 mkdir -p $dir
 cd $dir
-if [ ! -f alsa-lib/src/.libs/libasound.so ]; then
-  git clone --depth 1 --branch v1.2.12 https://github.com/alsa-project/alsa-lib
-  pushd alsa-lib
-  CC=arm-linux-gnueabihf-gcc ./gitcompile --host=arm-linux-gnueabihf
-  popd
-fi
-export CPLUS_INCLUDE_PATH=$PWD/alsa-lib/include:$CPLUS_INCLUDE_PATH
-export SHERPA_NCNN_ALSA_LIB_DIR=$PWD/alsa-lib/src/.libs
 
 # ---- 4. build ----------------------------------------------------------
 # NCNN_SIMPLEOMP=ON: use ncnn's bundled minimal OpenMP runtime instead of
