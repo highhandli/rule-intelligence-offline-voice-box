@@ -179,14 +179,20 @@ for vocab_input, vocab_device in (
     if vocab_result.get('device') != vocab_device or vocab_result.get('status') in ('device_confirm_required', 'incomplete_command'):
         failures.append({'input': vocab_input, 'status': vocab_result.get('status')})
 
-for fuzzy_input in ('打开客厅铃', '打开客厅登'):
+# phonetic-aware expectations: 铃 (ling) is far from 灯 (deng) in pinyin space,
+# so it stays fuzzy and must hit the confirmation gate; 登 is a toneless-exact
+# homophone of 灯 — the user certainly *said* 灯 and ASR misspelled it, so the
+# pinyin-normalized layer treats it as an exact match and executes directly.
+for fuzzy_input, expected_status, expected_executed in (
+        ('打开客厅铃', 'device_confirm_required', False),
+        ('打开客厅登', 'executed', True)):
     fuzzy_result = fallback.process(fuzzy_input)
     print(json.dumps({
         'input': fuzzy_input,
         'status': fuzzy_result.get('status'),
         'executed': fuzzy_result.get('executed'),
     }, ensure_ascii=False, sort_keys=True))
-    if fuzzy_result.get('status') != 'device_confirm_required' or fuzzy_result.get('executed'):
+    if fuzzy_result.get('status') != expected_status or fuzzy_result.get('executed') != expected_executed:
         failures.append({'input': fuzzy_input, 'status': fuzzy_result.get('status')})
 
 open_result = fallback.process('你好今天天气怎么样')

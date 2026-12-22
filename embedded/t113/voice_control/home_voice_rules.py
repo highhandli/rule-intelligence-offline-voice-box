@@ -153,11 +153,55 @@ def best_exact_alias(text, aliases):
     return {'pos': pos, 'len': length, 'alias': alias, 'distance': 0, 'fuzzy': False}
 
 
+_PY_READY = [None]
+_SYL_CACHE = {}
+
+
+def _py_init():
+    if _PY_READY[0] is None:
+        try:
+            for extra in ('/opt/pypinyin-pkg',):
+                if extra not in sys.path and os.path.isdir(extra):
+                    sys.path.insert(0, extra)
+            from pypinyin import pinyin, Style  # noqa: F401
+            _PY_READY[0] = True
+        except Exception:
+            _PY_READY[0] = False
+    return _PY_READY[0]
+
+
+def syllables(text):
+    """Per-character toneless pinyin syllables, non-CJK chars map to themselves.
+    Cached; falls back to the chars themselves when pypinyin is unavailable."""
+    cached = _SYL_CACHE.get(text)
+    if cached is not None:
+        return cached
+    if not _py_init():
+        _SYL_CACHE[text] = list(text)
+        return _SYL_CACHE[text]
+    from pypinyin import pinyin, Style
+    out = []
+    for ch, group in zip(text, pinyin(text, style=Style.NORMAL, errors=lambda x: list(x))):
+        out.append(group[0] if group and group[0] else ch)
+    _SYL_CACHE[text] = out
+    return out
+
+
+def pytext(text):
+    """Joined toneless-pinyin form: phonetic comparison space where ASR
+    homophone errors collapse (赏/扇 shang/shan stay close, 灯 deng stays far)."""
+    return ''.join(syllables(text))
+
+
 def best_fuzzy_alias(text, aliases):
     best = None
     for alias in aliases:
         if len(alias) < 3:
             continue
+        apy = pytext(alias)
+        # allowance scales with alias length: each wrong syllable costs
+        # roughly one pinyin letter in near-homophone misrecognitions
+        pmax = max(1, len(alias) - 1)
         sizes = sorted(set((len(alias) - 1, len(alias), len(alias) + 1)))
         for size in sizes:
             if size <= 1 or len(text) < size:
@@ -165,10 +209,15 @@ def best_fuzzy_alias(text, aliases):
             for pos in range(0, len(text) - size + 1):
                 piece = text[pos:pos + size]
                 distance = edit_distance(piece, alias, 1)
-                if distance > 1:
+                pdist = edit_distance(pytext(piece), apy, pmax)
+                if distance > 1 and pdist > pmax:
                     continue
-                item = {'pos': pos, 'len': size, 'alias': alias, 'distance': distance, 'fuzzy': distance > 0}
-                if best is None or (distance, pos, -size) < (best['distance'], best['pos'], -best['len']):
+                # ranking: phonetic closeness is the truth of ASR errors,
+                # exact-homophone (pdist 0) beats character-level luck
+                rank = pdist if pdist <= pmax else distance + 2
+                item = {'pos': pos, 'len': size, 'alias': alias, 'distance': min(distance, rank),
+                        'char_distance': distance, 'pdistance': pdist, 'fuzzy': True}
+                if best is None or (item['distance'], pos, -size) < (best['distance'], best['pos'], -best['len']):
                     best = item
     return best
 
