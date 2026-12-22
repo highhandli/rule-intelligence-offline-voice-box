@@ -1645,3 +1645,31 @@ S48asr hardcoded `amixer -c 1` which then hit the wrong card — the service
 ended up decoding noise floor. `vad_asr_service.py` now locates the actual
 card by USB id and sets the gain every time capture opens
 (`capture-gain card=N gain=12`), making replugs safe.
+
+
+### 25.7 Future direction archived: enrollment recordings for dialect speakers
+
+(2026-12-22 product discussion — parked, not implemented)
+
+Background: China has many dialects and some users prefer speaking them
+rather than Mandarin. Dialects differ from accents in kind, not degree:
+an accent is a shift within the same phoneme system (absorbable by
+aliases/hotwords), while a dialect is a **different phoneme system** —
+text-layer aliases cannot solve it because the written form of a
+dialect pronunciation may not correspond to any candidate at all.
+
+Idea: during commissioning, the user records each device name/command
+**in their own dialect**, and the system uses the recordings themselves
+as the matching reference (acoustic matching, bypassing text entirely).
+This fits the existing commissioning philosophy that the user's own
+language habits decide what devices are called — for dialect users the
+lexicon literally is their recording set. Candidate techniques: DTW or
+speaker-dependent acoustic embeddings; whether the T113 has enough
+compute needs measurement — hotword-style candidate narrowing followed
+by fine-grained comparison may be the practical path.
+
+Companion observation (already validated): systematic accent deviations
+like Cantonese merging certain syllables are exactly what exact aliases
+are designed for (on 2026-12-22 the front door gained such aliases) —
+systematic deviation is cheap to cover and deterministic, unlike random
+misrecognition.
