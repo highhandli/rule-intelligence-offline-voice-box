@@ -72,8 +72,13 @@ def collect_words(cfg):
             canonical = action_group.get('name') or ''
             if canonical:
                 add(canonical)
-    # core command verbs always present
-    for w in (u'打开', u'关闭', u'关掉', u'开启', u'调到'):
+    # core command verbs and device-type words always present;
+    # type words let bare mentions ("打开风扇" without a room) still get boosted
+    # note: single characters are deliberately excluded — they complete too
+    # easily in the context graph and boost noise (hallucination risk)
+    for w in (u'打开', u'关闭', u'关掉', u'开启', u'调到',
+              u'风扇', u'窗帘', u'入户门',
+              u'客厅', u'卧室', u'厨房', u'卫生间'):
         add(w)
 
     return words
