@@ -112,8 +112,35 @@ EVENTS_PATH = os.environ.get('HOME_VOICE_EVENTS', '/tmp/home-actions.jsonl')
 DEVICE_HOOK = os.environ.get('DEVICE_ACTION_HOOK', '/opt/device-action.sh')
 CLARIFY_PATH = os.environ.get('HOME_VOICE_CLARIFY', '/tmp/home-clarify-state.json')
 CLARIFY_TTL = float(os.environ.get('HOME_VOICE_CLARIFY_TTL', '20'))
+RULES_PATH = os.environ.get('HOME_VOICE_RULES', '/opt/home-rules-saved.json')
 
-CLARIFY_YES = ('是', '对', '嗯', '好', '确认', '没错', '是的', '对的', '好的')
+
+def append_rule(rule, path=RULES_PATH):
+    rules = []
+    try:
+        with open(path, encoding='utf-8') as fh:
+            rules = json.load(fh)
+    except Exception:
+        pass
+    rules.append(rule)
+    try:
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(json.dumps(rules, ensure_ascii=False, indent=1))
+        return True
+    except Exception:
+        return False
+
+
+def compact_rule_candidate(candidate):
+    """Strip bulky match diagnostics, keep the semantically meaningful rule."""
+    keep = {}
+    for key in ('trigger', 'trigger_name', 'trigger_type', 'when', 'device', 'device_name',
+                'action', 'action_name', 'desired_value', 'then'):
+        if key in candidate:
+            keep[key] = candidate[key]
+    return keep
+
+CLARIFY_YES = ('是', '对', '嗯', '好', '确认', '没错', '是的', '对的', '好的', '要', '保存', '行', '可以')
 CLARIFY_NO = ('不', '别', '否', '错', '取消', '算了')
 
 
@@ -753,12 +780,47 @@ class HomeVoiceRuleEngine(object):
             'engine': 'ruleintel-action-layer',
             'clarification_kind': kind,
         }
-        if not device_id or not action_id or device_id not in self.config['devices'] or action_id not in self.config['actions']:
+        if kind not in ('rule_confirm', 'rule_incomplete') and (not device_id or not action_id or device_id not in self.config['devices'] or action_id not in self.config['actions']):
             clear_clarify()
             if has_wake:
                 return None
             base.update({'status': 'clarification_expired', 'executed': False,
                          'response_text': '刚才的问题已经失效，请重新下达完整指令'})
+            return base
+
+        if kind in ('rule_confirm', 'rule_incomplete'):
+            rule = pending.get('rule') or {}
+            if kind == 'rule_confirm':
+                verdict = reply_is_yes(reply)
+                if verdict is True:
+                    append_rule(rule)
+                    clear_clarify()
+                    base.update({'status': 'rule_saved', 'executed': False, 'rule': rule,
+                                 'response_text': '好的，规则已保存'})
+                    return base
+                if verdict is False:
+                    clear_clarify()
+                    base.update({'status': 'clarification_rejected', 'executed': False,
+                                 'response_text': '好的，已取消'})
+                    return base
+            else:
+                # rule_incomplete: the missing piece is the device; a bare type
+                # word or device name completes AND confirms the rule in one step
+                dev = match_reply_device(reply, list(self.config['devices'].keys()), self.config['devices'])
+                if dev:
+                    rule['device'] = dev
+                    rule['device_name'] = self.config['devices'][dev].get('name', dev)
+                    rule['then'] = {'device': dev, 'action': rule.get('action'), 'value': rule.get('desired_value')}
+                    append_rule(rule)
+                    clear_clarify()
+                    base.update({'status': 'rule_saved', 'executed': False, 'rule': rule,
+                                 'response_text': '好的，规则已保存：%s以后%s%s' % (
+                                     rule.get('trigger_name', ''), rule.get('action_name', ''), rule.get('device_name', ''))})
+                    return base
+            if has_wake:
+                return None
+            base.update({'status': 'clarification_unclear', 'executed': False,
+                         'response_text': '没听清你的回答，请再说一次'})
             return base
 
         resolved = None
@@ -887,6 +949,14 @@ class HomeVoiceRuleEngine(object):
                 'rule_candidate': candidate,
                 'response_text': response_text,
             })
+            compact = compact_rule_candidate(candidate)
+            if not missing:
+                save_clarify({'kind': 'rule_confirm', 'rule': compact,
+                              'device': compact.get('device'), 'action': compact.get('action')})
+            elif missing == ['device'] and candidate.get('action'):
+                # only the device is missing: a one-word reply completes the rule
+                save_clarify({'kind': 'rule_incomplete', 'rule': compact,
+                              'action': compact.get('action'), 'missing': missing})
             return result
 
         if device and query:
