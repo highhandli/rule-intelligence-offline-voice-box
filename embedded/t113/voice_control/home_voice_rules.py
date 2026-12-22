@@ -110,6 +110,84 @@ CONFIG_PATH = os.environ.get('HOME_VOICE_CONFIG', '/opt/home_voice_rules.json')
 STATE_PATH = os.environ.get('HOME_VOICE_STATE', '/tmp/home-device-state.json')
 EVENTS_PATH = os.environ.get('HOME_VOICE_EVENTS', '/tmp/home-actions.jsonl')
 DEVICE_HOOK = os.environ.get('DEVICE_ACTION_HOOK', '/opt/device-action.sh')
+CLARIFY_PATH = os.environ.get('HOME_VOICE_CLARIFY', '/tmp/home-clarify-state.json')
+CLARIFY_TTL = float(os.environ.get('HOME_VOICE_CLARIFY_TTL', '20'))
+
+CLARIFY_YES = ('是', '对', '嗯', '好', '确认', '没错', '是的', '对的', '好的')
+CLARIFY_NO = ('不', '别', '否', '错', '取消', '算了')
+
+
+def load_clarify(path=CLARIFY_PATH):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if time.time() - float(data.get('ts') or 0) > CLARIFY_TTL:
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def save_clarify(data, path=CLARIFY_PATH):
+    try:
+        data = dict(data)
+        data['ts'] = time.time()
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def clear_clarify(path=CLARIFY_PATH):
+    try:
+        os.unlink(path)
+    except Exception:
+        pass
+
+
+def match_reply_device(reply, candidates, devices_cfg):
+    """Resolve a clarification reply to one of the conflict candidates.
+    Containment matching in both character and toneless-pinyin space, either
+    direction: bare type words (风扇) land inside device names, and misspelled
+    replies (风山) land inside pinyin names. Returns device_id or None."""
+    if not reply or len(reply) > 12:
+        return None
+    rpy = pytext(reply)
+    scored = []
+    for dev in candidates:
+        cfg = devices_cfg.get(dev) or {}
+        aliases = list(cfg.get('aliases') or [])
+        if cfg.get('name') and cfg['name'] not in aliases:
+            aliases.append(cfg['name'])
+        best = 0
+        for alias in aliases:
+            if len(alias) < 2:
+                continue
+            if reply in alias or (len(reply) >= 2 and alias in reply):
+                best = max(best, 100 + min(len(reply), len(alias)))
+                continue
+            apy = pytext(alias)
+            if rpy and (rpy in apy or (len(rpy) >= 4 and apy in rpy)):
+                best = max(best, 50 + min(len(rpy), len(apy)))
+        if best:
+            scored.append((best, dev))
+    if not scored:
+        return None
+    scored.sort(reverse=True)
+    if len(scored) > 1 and scored[0][0] == scored[1][0]:
+        return None
+    return scored[0][1]
+
+
+def reply_is_yes(reply):
+    # check NO first: 不对/不是 contain affirmative chars as substrings
+    for word in CLARIFY_NO:
+        if word in reply:
+            return False
+    for word in CLARIFY_YES:
+        if word in reply:
+            return True
+    return None
 
 
 def collapse_repeats(text):
@@ -660,6 +738,56 @@ class HomeVoiceRuleEngine(object):
         })
         return base
 
+    def _resolve_clarification(self, pending, reply, has_wake, raw, normalized):
+        """Attempt to continue a pending clarification dialogue with the user's
+        reply. Returns a finished result dict, or None when the reply looks like
+        a brand-new command (wake word present) rather than an answer."""
+        kind = pending.get('kind')
+        device_id = pending.get('device')
+        action_id = pending.get('action')
+        reply = (reply or '').strip()
+        base = {
+            'ts': time.time(),
+            'raw_text': raw,
+            'normalized_text': normalized,
+            'engine': 'ruleintel-action-layer',
+            'clarification_kind': kind,
+        }
+        if not device_id or not action_id or device_id not in self.config['devices'] or action_id not in self.config['actions']:
+            clear_clarify()
+            if has_wake:
+                return None
+            base.update({'status': 'clarification_expired', 'executed': False,
+                         'response_text': '刚才的问题已经失效，请重新下达完整指令'})
+            return base
+
+        resolved = None
+        if kind == 'device_confirm':
+            verdict = reply_is_yes(reply)
+            if verdict is True:
+                resolved = device_id
+            elif verdict is False:
+                clear_clarify()
+                base.update({'status': 'clarification_rejected', 'executed': False,
+                             'device': device_id, 'action': action_id,
+                             'response_text': '好的，已取消'})
+                return base
+        elif kind == 'device_conflict':
+            resolved = match_reply_device(reply, pending.get('candidates') or [], self.config['devices'])
+
+        if resolved:
+            clear_clarify()
+            command = self._execute_command(resolved, action_id, raw, normalized)
+            command['clarification_resolved'] = True
+            command['clarification_reply'] = reply
+            return command
+        if has_wake:
+            return None
+        base.update({'status': 'clarification_unclear', 'executed': False,
+                     'device': device_id, 'action': action_id,
+                     'response_text': '没听清你的回答，请再说一次'})
+        return base
+
     def process(self, text):
         raw = (text or '').strip()
         normalized = normalize_text(raw)
@@ -678,6 +806,14 @@ class HomeVoiceRuleEngine(object):
         if not normalized:
             result.update({'status': 'empty', 'executed': False})
             return result
+        pending = load_clarify()
+        if pending:
+            resolution = self._resolve_clarification(pending, command_text, bool(wake_match), raw, normalized)
+            if resolution is not None:
+                return resolution
+            # resolution None means the user abandoned the dialogue and issued
+            # a fresh command with the wake word: drop the pending state
+            clear_clarify()
         if assistant.get('wake_required') and not wake_match:
             result.update({
                 'status': 'wake_word_missing',
@@ -695,6 +831,9 @@ class HomeVoiceRuleEngine(object):
         query, query_matches = best_query_match(command_text, self.config.get('queries') or {})
         if device and device.get('conflict'):
             result.update({'status': 'device_conflict', 'candidates': device['candidates'], 'executed': False})
+            if action and not action.get('conflict') and action.get('action'):
+                save_clarify({'kind': 'device_conflict', 'candidates': device['candidates'],
+                              'device': device['candidates'][0], 'action': action['action']})
             return result
         if action and action.get('conflict'):
             result.update({'status': 'action_conflict', 'candidates': action['candidates'], 'executed': False})
@@ -805,6 +944,8 @@ class HomeVoiceRuleEngine(object):
                     'action_match': action,
                     'response_text': '设备名称不完全匹配，你是想说%s吗？为安全起见不直接执行' % device_name,
                 })
+                save_clarify({'kind': 'device_confirm', 'device': device['device'],
+                              'action': action['action']})
                 return result
 
             command = self._execute_command(device['device'], action['action'], raw, command_text)

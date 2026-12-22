@@ -3,6 +3,11 @@
 import json
 import os
 import sys
+import tempfile
+
+# isolate the clarification-dialogue state file: one test deliberately triggers
+# device_confirm_required, which would otherwise intercept later inputs as replies
+os.environ.setdefault('HOME_VOICE_CLARIFY', os.path.join(tempfile.mkdtemp(), 'test-clarify.json'))
 
 sys.path.insert(0, '/opt')
 from home_voice_rules import HomeVoiceRuleEngine
@@ -19,7 +24,7 @@ failures = []
 for index, (text, expected_action, expected_device) in enumerate(TESTS):
     state_path = '/tmp/test-home-state-%d.json' % index
     events_path = '/tmp/test-home-events.jsonl'
-    for path in (state_path, events_path):
+    for path in (state_path, events_path, os.environ['HOME_VOICE_CLARIFY']):
         try:
             os.unlink(path)
         except OSError:
@@ -40,6 +45,14 @@ for index, (text, expected_action, expected_device) in enumerate(TESTS):
         failures.append(row)
 
 fallback = HomeVoiceRuleEngine(state_path='/tmp/test-home-state-open.json', events_path='/tmp/test-home-events.jsonl', device_hook='/opt/device-action-missing.sh')
+_fallback_process = fallback.process
+def _fresh_process(text, _p=_fallback_process):
+    try:
+        os.unlink(os.environ['HOME_VOICE_CLARIFY'])
+    except OSError:
+        pass
+    return _p(text)
+fallback.process = _fresh_process
 
 wake_result = fallback.process('小律小律打开客厅灯')
 print(json.dumps({

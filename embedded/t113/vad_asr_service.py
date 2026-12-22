@@ -326,8 +326,22 @@ def play_rule_feedback(result):
     elif status == 'execution_failed':
         clip = 'exec_failed'
         tone = 'error'
-    elif status in ('device_conflict', 'device_confirm_required'):
+    elif status == 'device_confirm_required':
+        # the question is "did you mean X?" — a yes/no answer is expected,
+        # which differs from the conflict question in both semantics and reply
+        if device:
+            clip = device + '_confirm'
+        if not clip:
+            clip = 'conflict'
+        tone = 'error'
+    elif status == 'device_conflict':
         clip = 'conflict'
+        tone = 'error'
+    elif status == 'clarification_rejected':
+        clip = 'cancelled'
+        tone = 'ok'
+    elif status == 'clarification_unclear':
+        clip = 'unclear'
         tone = 'error'
     elif status in ('unclear_command_prefix', 'incomplete_command', 'unclear_query'):
         clip = 'unclear'

@@ -14,6 +14,7 @@ GENERIC = {
     'conflict': u'你想控制哪个设备',
     'exec_failed': u'操作没有成功，请稍后再试',
     'not_applicable': u'这个我还不会',
+    'cancelled': u'好的，已取消',
 }
 
 DEVICES = {
@@ -39,6 +40,7 @@ async def main():
         jobs.append((did + '_on', dname + u'已打开', os.path.join(OUT, did + '_on.mp3')))
         jobs.append((did + '_off', dname + u'已关闭', os.path.join(OUT, did + '_off.mp3')))
         jobs.append((did + '_already', dname + u'已经在这个状态了', os.path.join(OUT, did + '_already.mp3')))
+        jobs.append((did + '_confirm', u'你是想说' + dname + u'吗', os.path.join(OUT, did + '_confirm.mp3')))
     ok, fail = 0, 0
     for pid, text, path in jobs:
         for attempt in range(3):
