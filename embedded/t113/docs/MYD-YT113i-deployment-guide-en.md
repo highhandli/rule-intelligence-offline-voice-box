@@ -1673,3 +1673,19 @@ like Cantonese merging certain syllables are exactly what exact aliases
 are designed for (on 2026-12-22 the front door gained such aliases) —
 systematic deviation is cheap to cover and deterministic, unlike random
 misrecognition.
+
+
+### 25.8 Pinyin-normalized matching and the clarification dialogue state machine (evening of 2026-12-19)
+
+**Root cause**: ASR errors are phonetic, not orthographic. A misheard phrase may be equidistant to two device names in character edit distance while being phonetically close to only one of them. The character-blind engine could not tell near-homophones from genuine ambiguity, producing false conflicts.
+
+**Pinyin normalization**: both recognized text and alias tables are converted to toneless pinyin before edit-distance matching. Exact-homophone misspellings collapse to distance 0 and count as exact matches with no alias maintenance at all, while merely look-alike characters that sound nothing alike still hit the confirmation gate. pypinyin 0.56.0 is vendored at `/opt/pypinyin-pkg` (verified on the board's python 3.7); the engine degrades gracefully to character-only matching when the library is absent.
+
+**Clarification dialogue state machine**: `device_conflict` and `device_confirm_required` are no longer dead ends. The engine persists the open question to `/tmp/home-clarify-state.json` (20s TTL, shared by the injection and audio pipelines) and resumes the original command once the user answers:
+
+- Confirmations ("did you mean the living room light?"): yes/yeah executes, no/cancel aborts
+- Conflicts ("which device?"): a bare type word suffices ("fan"), and even a misheard homophone answer resolves through pinyin containment matching — the user's reply itself is subject to ASR errors, which is exactly why this layer is a prerequisite for a usable dialogue
+- Replies need no wake word inside the dialogue context; issuing a fresh wake-word command abandons the pending dialogue
+- Voice feedback upgraded in step: per-device confirmation prompts, a cancellation acknowledgement, and a re-ask prompt for unintelligible replies
+
+**Test coverage**: 14/14 local unit scenarios, three end-to-end injection scenarios on the board, and a live voice test of the full dialogue loop.
