@@ -284,14 +284,60 @@ def play_feedback(kind):
         print('feedback-error: %s' % e, file=sys.stderr, flush=True)
 
 
+VOICE_FB_DIR = os.environ.get('VOICE_FB_DIR', '/opt/voicefb')
+
+
+def play_voice_clip(name):
+    if not FEEDBACK_AUDIO_ENABLED:
+        return False
+    path = os.path.join(VOICE_FB_DIR, name + '.wav')
+    if not os.path.exists(path):
+        return False
+    try:
+        device = find_playback_device()
+        proc = subprocess.Popen(
+            ['aplay', '-q', '-D', device, path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        if proc is not None:
+            mark_playback_muted(wav_duration(path))
+        return True
+    except Exception as e:
+        print('voiceclip-error: %s' % e, file=sys.stderr, flush=True)
+        return False
+
+
 def play_rule_feedback(result):
     if not isinstance(result, dict):
         return
     status = result.get('status')
-    if status in ('executed', 'already_in_state'):
-        play_feedback('ok')
-    elif result.get('failures') or result.get('device') or result.get('action'):
-        play_feedback('error')
+    device = result.get('device')
+    action = result.get('action')
+    clip = None
+    tone = None
+    if status == 'executed':
+        if device and action in ('turn_on', 'turn_off'):
+            clip = '%s_%s' % (device, 'on' if action == 'turn_on' else 'off')
+        tone = 'ok'
+    elif status == 'already_in_state':
+        if device:
+            clip = device + '_already'
+        tone = 'ok'
+    elif status == 'execution_failed':
+        clip = 'exec_failed'
+        tone = 'error'
+    elif status in ('device_conflict', 'device_confirm_required'):
+        clip = 'conflict'
+        tone = 'error'
+    elif status in ('unclear_command_prefix', 'incomplete_command', 'unclear_query'):
+        clip = 'unclear'
+        tone = 'error'
+    # ruleintel_not_applicable and anything else stay silent: the box must not
+    # comment on conversation it merely overhears
+    if clip and play_voice_clip(clip):
+        return
+    if tone:
+        play_feedback(tone)
 
 
 def set_capture_gain(device):
