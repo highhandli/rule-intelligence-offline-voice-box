@@ -35,6 +35,7 @@ DEBUG_WAV = os.environ.get('VAD_DEBUG_WAV', '')
 RULE_ENGINE_ENABLED = os.environ.get('RULE_ENGINE', '1') != '0'
 CAPTURE_DEVICE_OVERRIDE = os.environ.get('ASR_CAPTURE_DEVICE', '')
 CAPTURE_USBID = os.environ.get('ASR_CAPTURE_USBID', '08bb:2902').lower()
+CAPTURE_GAIN = int(os.environ.get('ASR_CAPTURE_GAIN', '12'))
 PLAYBACK_DEVICE_OVERRIDE = os.environ.get('ASR_PLAYBACK_DEVICE', '')
 PLAYBACK_USBID = os.environ.get('ASR_PLAYBACK_USBID', '1b3f:2008').lower()
 FEEDBACK_AUDIO_ENABLED = os.environ.get('FEEDBACK_AUDIO', '1') != '0'
@@ -293,8 +294,22 @@ def play_rule_feedback(result):
         play_feedback('error')
 
 
+def set_capture_gain(device):
+    match = re.search(r'hw:(\d+)', device)
+    if not match:
+        return
+    card = match.group(1)
+    try:
+        subprocess.call(['amixer', '-c', card, 'sset', 'Mic', str(CAPTURE_GAIN)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log_event('capture-gain card=%s gain=%s' % (card, CAPTURE_GAIN))
+    except Exception:
+        pass
+
+
 def open_capture():
     device = find_capture_device()
+    set_capture_gain(device)
     log_event('capture-open device=%s usbid=%s' % (device, CAPTURE_USBID))
     cmd = ['arecord', '-D', device, '-f', 'S16_LE', '-r', str(CAPTURE_RATE), '-c', str(CHANNELS), '-t', 'raw']
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
