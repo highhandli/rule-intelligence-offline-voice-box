@@ -217,9 +217,95 @@ class MockDeviceController(object):
             })
             return base
 
+    def inject_sensor(self, device_id, properties):
+        """Simulator backdoor for virtual sensors. Deliberately NOT part of the
+        /dop/ namespace: DOP 7.5 makes sensor state read-only for the host, so a
+        slider driving a virtual sensor must not travel the command path."""
+        with self.lock:
+            device = self.devices.get(device_id)
+            if not device or device.get('device_type') != 'sensor':
+                return None
+            state = device['state']
+            changed = {}
+            for key, value in (properties or {}).items():
+                if key not in state or state[key] != value:
+                    changed[key] = {'from': state.get(key), 'to': value}
+                state[key] = value
+            if 'illuminance' in changed:
+                # hysteresis: dark below 50 lux, bright above 80, hold between
+                lux = state.get('illuminance')
+                if lux is not None:
+                    if lux < 50 and not state.get('dark'):
+                        state['dark'] = True
+                        changed['dark'] = {'from': False, 'to': True}
+                    elif lux > 80 and state.get('dark'):
+                        state['dark'] = False
+                        changed['dark'] = {'from': True, 'to': False}
+            if changed:
+                self.append_event(device_id, 'sensor_updated', {'changed': changed, 'source': 'sim_inject'})
+            return {'device_id': device_id, 'state': dict(state), 'changed': sorted(changed.keys())}
+
     def events_since(self, since_seq):
         with self.lock:
             return {'events': [dict(item) for item in self.events if item['seq'] > since_seq]}
+
+
+SIM_PAGE = u"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>虚拟传感器模拟器</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body { font-family: sans-serif; max-width: 520px; margin: 24px auto; padding: 0 16px; }
+#lux { font-size: 2.2em; font-weight: bold; }
+.dark .lamp { color: #224; } .bright .lamp { color: #f8a400; }
+input[type=range] { width: 100%; height: 40px; }
+.row { margin: 14px 0; } .dev { color: #666; font-size: .85em; }
+#log { font-size: .8em; color: #555; max-height: 180px; overflow-y: auto; border-top: 1px solid #ccc; padding-top: 8px; }
+</style></head><body class="bright">
+<h2>光照传感器模拟器</h2>
+<div class="dev">device: light_sensor_01 · virtual sensor · /sim/inject</div>
+<div class="row"><span class="lamp">&#9728;</span> <span id="lux">--</span> lux <span id="dark"></span></div>
+<input type="range" id="slider" min="0" max="1000" value="500" step="5">
+<div class="row">暗阈值 &lt;50 lux · 亮阈值 &gt;80 lux（迟滞防抖）</div>
+<div id="log"></div>
+<script>
+var slider = document.getElementById('slider');
+var luxEl = document.getElementById('lux');
+var darkEl = document.getElementById('dark');
+var logEl = document.getElementById('log');
+var timer = null;
+function render(lux, dark) {
+  luxEl.textContent = lux;
+  darkEl.textContent = dark ? '（天黑）' : '（天亮）';
+  document.body.className = dark ? 'dark' : 'bright';
+}
+function log(msg) {
+  var d = document.createElement('div');
+  d.textContent = new Date().toLocaleTimeString() + ' ' + msg;
+  logEl.insertBefore(d, logEl.firstChild);
+}
+function push(lux) {
+  fetch('/sim/inject', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({device_id: 'light_sensor_01', properties: {illuminance: parseInt(lux)}})})
+    .then(function(r){return r.json()}).then(function(j){
+      if (j.state) { render(j.state.illuminance, j.state.dark); }
+    }).catch(function(e){ log('inject error'); });
+}
+slider.addEventListener('input', function() {
+  render(slider.value, null);
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(function(){ push(slider.value); }, 150);
+});
+function refresh() {
+  fetch('/dop/v1/devices/light_sensor_01/state').then(function(r){return r.json()}).then(function(j){
+    if (j.properties) {
+      slider.value = j.properties.illuminance;
+      render(j.properties.illuminance, j.properties.dark);
+    }
+  });
+}
+refresh();
+log('simulator ready');
+</script></body></html>"""
 
 
 class MockEsp32Server(ThreadingHTTPServer):
@@ -259,6 +345,14 @@ class MockRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         controller = self.server.controller
+        if path == '/' or path == '/sim':
+            body = SIM_PAGE.encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == '/dop/v1/controller':
             self._send_json(200, {
                 'controller_id': controller.controller_id,
@@ -295,6 +389,14 @@ class MockRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == '/sim/inject':
+            payload = self._read_json()
+            if not payload or not payload.get('device_id'):
+                self._send_json(400, {'error': 'missing_device_id'})
+                return
+            result = self.server.controller.inject_sensor(payload['device_id'], payload.get('properties') or {})
+            self._send_json(200 if result else 404, result or {'error': 'unknown_or_not_sensor'})
+            return
         if parsed.path != '/dop/v1/command':
             self._send_json(404, {'error': 'not_found', 'path': parsed.path})
             return
