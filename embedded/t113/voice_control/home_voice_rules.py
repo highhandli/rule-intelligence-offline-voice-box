@@ -246,19 +246,33 @@ def strip_wake_word(text, assistant):
     fuzzy_max = int(assistant.get('wake_fuzzy_distance') or 2)
     best = None
     for phrase, canonical in entries:
+        # fuzz only against canonical wake words: aliases are themselves error
+        # variants, and fuzzing around them compounds the error surface (a loose
+        # alias match can outrank the correct longer canonical alignment and
+        # leave a garbage remainder)
+        if not canonical:
+            continue
         size = len(phrase)
         if size < 4 or len(text) < size or not is_cjk(phrase):
             continue
         allowance = fuzzy_max if size >= 4 else 1
-        window = text[:size]
-        if not window or window[0] != phrase[0]:
-            continue
-        dist = edit_distance(window, phrase, maximum=allowance)
-        if dist <= allowance and (best is None or dist < best[0] or (dist == best[0] and size > len(best[1]))):
-            best = (dist, phrase, canonical)
+        # try same-length and +1 windows: ASR sometimes inserts an extra
+        # syllable into the wake word (小律小律 -> 小丽是小利)
+        for wlen in (size, size + 1):
+            if len(text) < wlen:
+                continue
+            window = text[:wlen]
+            if not window or window[0] != phrase[0]:
+                continue
+            # the wider window absorbs the insertion, so it may carry one
+            # more unit of distance budget
+            wallow = allowance + (wlen - size)
+            dist = edit_distance(window, phrase, maximum=wallow)
+            if dist <= wallow and (best is None or dist < best[0] or (dist == best[0] and wlen < best[3])):
+                best = (dist, phrase, canonical, wlen)
     if best:
-        dist, phrase, canonical = best
-        return text[len(phrase):], {'phrase': phrase, 'canonical': canonical, 'fuzzy': True, 'distance': dist}
+        dist, phrase, canonical, wlen = best
+        return text[wlen:], {'phrase': phrase, 'canonical': canonical, 'fuzzy': True, 'distance': dist}
     return text, None
 
 
