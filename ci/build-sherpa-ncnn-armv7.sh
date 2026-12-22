@@ -76,7 +76,11 @@ make install/strip
 ls -la install/bin/
 file install/bin/* || true
 
-# ---- 5. qemu smoke -----------------------------------------------------
+# ---- 5. qemu smoke (best effort — the real smoke test is on the board) --
+sudo apt-get update -qq || true
+sudo apt-get install -y qemu-user-static || true
 if command -v qemu-arm-static >/dev/null; then
   qemu-arm-static install/bin/sherpa-ncnn 2>&1 | head -4 || true
+else
+  echo "qemu unavailable, skipping smoke test"
 fi

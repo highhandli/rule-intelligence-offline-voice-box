@@ -21,9 +21,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install qemu for smoke test
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
-
       - name: Build (logic in ci/build-sherpa-ncnn-armv7.sh)
         env:
           SHERPA_NCNN_REF: ${{ inputs.ref }}
