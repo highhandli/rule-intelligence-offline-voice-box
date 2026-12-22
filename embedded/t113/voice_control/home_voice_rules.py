@@ -222,17 +222,43 @@ def best_action_match(text, actions):
     return best, matches
 
 
+def is_cjk(text):
+    return all(u'一' <= ch <= u'鿿' for ch in text)
+
+
 def strip_wake_word(text, assistant):
-    phrases = []
+    entries = []
+    canonical_forms = [normalize_text(p) for p in assistant.get('wake_words') or []]
     for key in ('wake_words', 'wake_aliases'):
         for phrase in assistant.get(key) or []:
             compact = normalize_text(phrase)
-            if compact and compact not in phrases:
-                phrases.append(compact)
-    phrases.sort(key=len, reverse=True)
-    for phrase in phrases:
+            if compact and compact not in [e[0] for e in entries]:
+                entries.append((compact, compact in canonical_forms))
+    entries.sort(key=lambda e: len(e[0]), reverse=True)
+    # exact prefix match first
+    for phrase, canonical in entries:
         if text.startswith(phrase):
-            return text[len(phrase):], {'phrase': phrase, 'canonical': phrase in [normalize_text(p) for p in assistant.get('wake_words') or []]}
+            return text[len(phrase):], {'phrase': phrase, 'canonical': canonical, 'fuzzy': False, 'distance': 0}
+    # fuzzy prefix match: ASR mangles the wake word in ever-new variations
+    # (小律小律 -> 小弟小弟/小叶小林/小绿小律...), so exact aliases are whack-a-mole.
+    # CJK phrases only, same-length window, first character must match,
+    # distance allowance scales with phrase length.
+    fuzzy_max = int(assistant.get('wake_fuzzy_distance') or 2)
+    best = None
+    for phrase, canonical in entries:
+        size = len(phrase)
+        if size < 4 or len(text) < size or not is_cjk(phrase):
+            continue
+        allowance = fuzzy_max if size >= 4 else 1
+        window = text[:size]
+        if not window or window[0] != phrase[0]:
+            continue
+        dist = edit_distance(window, phrase, maximum=allowance)
+        if dist <= allowance and (best is None or dist < best[0] or (dist == best[0] and size > len(best[1]))):
+            best = (dist, phrase, canonical)
+    if best:
+        dist, phrase, canonical = best
+        return text[len(phrase):], {'phrase': phrase, 'canonical': canonical, 'fuzzy': True, 'distance': dist}
     return text, None
 
 
