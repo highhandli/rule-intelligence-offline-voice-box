@@ -337,6 +337,16 @@ def play_rule_feedback(result):
     elif status == 'device_conflict':
         clip = 'conflict'
         tone = 'error'
+    elif status == 'rule_candidate':
+        clip = 'rule_ask'
+        tone = 'error'
+    elif status == 'incomplete_rule':
+        # missing device is exactly the "which device?" question
+        clip = 'conflict' if 'device' in (result.get('missing') or []) else 'unclear'
+        tone = 'error'
+    elif status == 'rule_saved':
+        clip = 'rule_saved'
+        tone = 'ok'
     elif status == 'clarification_rejected':
         clip = 'cancelled'
         tone = 'ok'
