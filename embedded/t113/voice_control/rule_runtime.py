@@ -15,6 +15,7 @@ Design contract (docs/rule-runtime-design-2026-12-19.md):
 """
 from __future__ import print_function
 
+import glob
 import json
 import os
 import subprocess
@@ -38,6 +39,27 @@ DEFAULT_TRIGGERS = {
 
 
 VOICE_FB_DIR = os.environ.get('VOICE_FB_DIR', '/opt/voicefb')
+PLAYBACK_USBID = os.environ.get('ASR_PLAYBACK_USBID', '1b3f:2008').lower()
+
+
+def find_usb_audio_card(target_usbid):
+    target_usbid = target_usbid.lower()
+    for usbid_path in sorted(glob.glob('/proc/asound/card[0-9]*/usbid')):
+        try:
+            with open(usbid_path, 'r') as fh:
+                if fh.read().strip().lower() == target_usbid:
+                    return usbid_path.split('card')[1].split('/')[0]
+        except Exception:
+            continue
+    return None
+
+
+def playback_device():
+    # the board's default ALSA route is broken ("Unknown field slave"), the
+    # playback card must be addressed explicitly - and by USB id, because card
+    # numbers float when USB devices re-enumerate
+    card = find_usb_audio_card(PLAYBACK_USBID)
+    return 'plughw:%s,0' % (card or '1')
 
 
 def play_fire_feedback(record):
@@ -58,7 +80,7 @@ def play_fire_feedback(record):
     if not os.path.isfile(path):
         return
     try:
-        subprocess.Popen(['aplay', '-q', path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(['aplay', '-q', '-D', playback_device(), path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         pass
 
