@@ -126,6 +126,7 @@ class InputSemantics:
     resolution_evidence: tuple[str, ...] = ()
     premise_assertions: tuple[SemanticAssertion, ...] = ()
     role_binding_state: str = "unknown"
+    declaration_slot_ids: tuple[str, ...] = ()
 
 
 class SemanticSpecies(str, Enum):
@@ -336,6 +337,34 @@ class QuantitativeFact:
     measure_label: str | None = None
     timepoint_rank: int | None = None
     explicit_update: bool = False
+
+
+@dataclass(frozen=True)
+class QuantityTopicContext:
+    entity: str
+    measure_label: str
+    feature: str
+    unit: str
+    source_turn: int
+    unit_conversions: tuple[UnitConversionDeclaration, ...] = ()
+
+
+@dataclass(frozen=True)
+class PendingQuantityClarification:
+    question: str
+    measure_key: str
+    candidates: tuple[str, ...]
+    created_turn: int
+
+
+@dataclass(frozen=True)
+class PendingQuantityClarificationClosure:
+    question: str
+    measure_key: str
+    candidates: tuple[str, ...]
+    created_turn: int
+    closed_turn: int
+    reason: str
 
 
 @dataclass
@@ -2080,9 +2109,40 @@ def _extract_seed_values(text: str) -> dict[str, Decimal]:
 
 
 def _effective_revision_text(text: str) -> str:
-    if "不对" not in text:
-        return text
-    return text.rsplit("不对", 1)[-1].lstrip("，,：: ")
+    for separator in ("，", ",", "；", ";"):
+        prefix, found, replacement = text.partition(separator)
+        if not found or not prefix.strip() or not replacement.strip():
+            continue
+        if not any(marker in prefix for marker in _NEGATION_WORDS):
+            continue
+        replacement = replacement.lstrip("，,；;：: ").strip()
+        if (
+            not _extract_abstract_slots(prefix)
+            and _extract_abstract_slots(replacement)
+            and not ConversationSession._contains_unsupported_negation(
+                replacement
+            )
+        ):
+            return replacement
+    return text
+
+
+def _is_structured_quantity_correction(text: str) -> bool:
+    return _effective_revision_text(text) != text
+
+
+def _is_cancellation_utterance(text: str) -> bool:
+    normalized = re.sub(r"[\s。.!！?？]+", "", text)
+    return bool(
+        re.fullmatch(
+            r"(?:"
+            r"(?:请|麻烦)?(?:取消|撤销|终止|放弃)(?:.+)?"
+            r"|(?:不再|先不|暂不)(?:继续|查询|提问|处理)(?:了)?"
+            r"|算[了啦]"
+            r")",
+            normalized,
+        )
+    )
 
 
 def _has_quantitative_signal(text: str) -> bool:
@@ -2702,10 +2762,10 @@ def _is_final_value_query(text: str) -> bool:
                 text,
             )
             or re.search(
-                r"(?:到)?(?:最后|末尾|末了|最终|终了|结束|收尾|收束|当前|期末)"
+                r"(?:到)?(?:最后|末尾|末了|终点|最终|终了|结束|收尾|收束|当前|期末)"
                 r"(?:时点|时|阶段)?(?:的)?"
-                r"(?:读数|读值|取值|数值|数目|数据|值|数量)"
-                r"(?:是|为)?(?:多少|几|几何|多大|呢)?"
+                r"(?:读数|读值|取值|数值|数目|数据|值|数量|余量|存量|库存|余额|剩余)"
+                r"(?:是|为)?(?:多少|几|几何|多大|为何|呢)?"
                 r"(?:[？?。！!]|$)",
                 text,
             )
@@ -2812,13 +2872,17 @@ _CHANGE_MORPHEMES = {
     "升": ChangeDirection.INCREASE,
     "涨": ChangeDirection.INCREASE,
     "增": ChangeDirection.INCREASE,
-    "多": ChangeDirection.INCREASE,
     "降": ChangeDirection.DECREASE,
     "减": ChangeDirection.DECREASE,
     "跌": ChangeDirection.DECREASE,
     "落": ChangeDirection.DECREASE,
-    "少": ChangeDirection.DECREASE,
 }
+_INCREASE_DIRECTION_FEATURES = frozenset(
+    {"扩", "展", "膨", "胀", "拓", "攀", "扬", "隆", "昂", "伸"}
+)
+_DECREASE_DIRECTION_FEATURES = frozenset(
+    {"缩", "窄", "坠", "沉", "萎", "凹", "塌", "陷", "衰", "退"}
+)
 _SCOPE_RELATION_MORPHEMES = ("内", "中", "里")
 _MEASUREMENT_TIMEPOINTS = (
     ("前天", -2),
@@ -2872,6 +2936,22 @@ _MEASUREMENT_TIMEPOINTS = (
     ("最终", 3),
     ("最后", 3),
 )
+
+
+def _has_trend_baseline(text: str, position: int) -> bool:
+    prefix = text[:position]
+    if any(prefix.rfind(marker) >= 0 for marker in _TREND_START_MARKERS):
+        return True
+    clause_start = max(
+        (prefix.rfind(marker) for marker in ("，", ",", "；", ";", "。")),
+        default=-1,
+    )
+    baseline_phrase = prefix[clause_start + 1 :]
+    return re.search(
+        r"(?:初|始|起|开)[^，,；;。]{0,10}"
+        r"(?:读数|读值|测值|数值|取值|量值|值|读|测|只有|仅有|为|是)",
+        baseline_phrase,
+    ) is not None
 _KNOWN_UNIT_FORMS = _ABSTRACT_UNITS
 _SUM_QUERY_CUES = (
     "总共",
@@ -2995,7 +3075,12 @@ _RATIO_QUERY_CUES = (
 )
 _RATIO_CONNECTORS = (
     "相对于",
+    "相对",
     "相比于",
+    "相比",
+    "相较于",
+    "相较",
+    "对",
     "占",
     "是",
     "为",
@@ -3054,27 +3139,6 @@ def _duplicate_input_identity(text: str) -> str:
     return re.sub(r"[\s,，、;；。.!！？?]+", "", normalized)
 
 
-def _quantity_observation_surface_identity(text: str) -> str:
-    normalized = unicodedata.normalize("NFKC", text).casefold().strip()
-    prefix_pattern = re.compile(
-        r"^(?:留心|注意|留意|提醒|说一下|告诉你一个数据|告诉你|"
-        r"请记住|记住|记一下|记一笔|备个案|数据点|"
-        r"新数据|新记录|新测量|记录一下|记录一笔|记录|存档|归档|"
-        r"备案|登记|录入|载入)(?:[：:，,、\s]+)?"
-    )
-    while True:
-        stripped = prefix_pattern.sub("", normalized, count=1)
-        if stripped == normalized:
-            break
-        normalized = stripped
-    normalized = re.sub(
-        r"(?:存档用|先记下|记一下|备案|归档)$",
-        "",
-        normalized,
-    )
-    return _duplicate_input_identity(normalized)
-
-
 def _is_ratio_question(text: str) -> bool:
     if any(cue in text for cue in _RATIO_QUERY_CUES):
         return True
@@ -3115,7 +3179,18 @@ def _partial_arithmetic_operation_hints(
         hints.add(CandidateOperation.DIVIDE)
     if any(
         cue in text
-        for cue in ("相差", "差值", "差额", "差量", "差距", "差异")
+        for cue in (
+            "相差",
+            "差值",
+            "差额",
+            "差量",
+            "差距",
+            "差异",
+            "差别",
+            "之差",
+            "间距",
+            "间隔",
+        )
     ) or re.search(r"\bdifference\b", normalized_text    ) or re.search(
         r"(?:求|计算|取)(?:两者|二者|两量|二量)?(?:之)?差"
         r"(?:的)?(?:绝对值|多少|几|值)",
@@ -3147,6 +3222,8 @@ def _partial_arithmetic_operation_hints(
         )
     ):
         hints.add(CandidateOperation.ABSOLUTE_DIFFERENCE)
+    if _has_pairwise_difference_request(text):
+        hints.add(CandidateOperation.ABSOLUTE_DIFFERENCE)
     return tuple(sorted(hints, key=lambda operation: operation.value))
 
 
@@ -3154,6 +3231,7 @@ def _has_absolute_difference_request(text: str) -> bool:
     return (
         CandidateOperation.ABSOLUTE_DIFFERENCE
         in _partial_arithmetic_operation_hints(text)
+        or _has_pairwise_difference_request(text)
         or re.search(
             r"(?:求|计算|取)(?:两者|二者|它们|两段|两项|两量)?"
             r"(?:的|之间的)?(?:长度|宽度|深度|高度|重量|质量|数量|数值)?"
@@ -3163,6 +3241,68 @@ def _has_absolute_difference_request(text: str) -> bool:
         )
         is not None
     )
+
+
+def _has_pairwise_difference_request(text: str) -> bool:
+    numbers = list(re.finditer(_SHADOW_NUMBER, text))
+    if len(numbers) < 2:
+        return False
+    question_tail = text[numbers[-1].end() :]
+    has_quantity_query = re.search(
+        r"(?:多少|几何|多大|多远|几(?:个|米|厘米|元|岁)?|"
+        r"距离|路程|长度|[?？])",
+        question_tail,
+    ) is not None
+    has_difference_marker = re.search(
+        r"(?:相差|相距|差(?:别|异|距|值|量|额)?|之差|间距|间隔|"
+        r"差异|差别)",
+        question_tail,
+    ) is not None
+    if has_difference_marker and has_quantity_query:
+        return True
+    has_gap_question = re.search(
+        r"(?:隔|离|距|间).{0,8}(?:几|多|何|怎)"
+        r"|(?:几|多|何|怎).{0,4}(?:隔|离|距|间)",
+        question_tail,
+    ) is not None
+    if has_gap_question:
+        slots = _extract_abstract_slots(text)
+        if (
+            slots is None
+            or len(slots) != 2
+            or slots[0].feature != slots[1].feature
+        ):
+            return False
+        left_entity, left_measure = _quantity_entity_and_measure_label(
+            text,
+            slots[0],
+            slots,
+        )
+        right_entity, right_measure = _quantity_entity_and_measure_label(
+            text,
+            slots[1],
+            slots,
+        )
+        if not left_entity or not right_entity or left_entity == right_entity:
+            return False
+        if (
+            left_measure
+            and right_measure
+            and _canonical_quantity_measure_label(left_measure)
+            != _canonical_quantity_measure_label(right_measure)
+        ):
+            return False
+        return True
+    if "多远" not in question_tail or not has_quantity_query:
+        return False
+    slots = _extract_abstract_slots(text)
+    if (
+        len(slots) != 2
+        or slots[0].feature != slots[1].feature
+        or slots[0].feature != "length"
+    ):
+        return False
+    return not re.search(r"(?:速度|速率|时速|每秒|每小时)", text)
 
 
 def _is_quantity_operation_prompt(text: str) -> bool:
@@ -3209,25 +3349,171 @@ def _declared_fact_prefix_before_question(text: str) -> str | None:
     return declared
 
 
-def _has_partial_change_sequence(text: str) -> bool:
+def _declarative_observation_slot_ids(
+    text: str,
+    slots: tuple[AbstractNumericSlot, ...],
+    assertions: tuple[SemanticAssertion, ...],
+    difference_requested: bool,
+) -> tuple[str, ...]:
+    is_difference = difference_requested or any(
+        isinstance(assertion, QuantityDifferenceAssertion)
+        for assertion in assertions
+    )
+    if not is_difference:
+        return ()
+    if is_difference and _has_directed_comparison_query(text):
+        return ()
+
+    question_start = re.search(
+        r"(?:请问|问|求|计算|取)(?:出|得|算)?"
+        r"|(?:两者|二者|两个数值|两项|两段|两件|两数|两量|两处|它们)?"
+        r"(?:之间的|的)?(?:相差|相距|相隔|相离|相去|隔开|"
+        r"差值|差量|差额|差距|差异|差别|之差)"
+        r"|(?:绝对差|绝对差值|绝对差额|绝对值)",
+        text,
+    )
+    task_context = re.search(
+        r"(?:题目|问题|例题|已知|假设|假如|如果|若|设定)"
+        r"(?:[：:]|\s)",
+        text,
+    )
+    conditional_clause = re.compile(
+        r"^\s*(?:如果|假如|假设|若|要是|倘若|设若|设定为)"
+    )
+    boundaries = tuple(
+        re.finditer(r"[，,、；;。！？!?]", text)
+    )
+    declaration_ids: list[str] = []
+    for slot in slots:
+        if question_start is not None and slot.text_start >= question_start.start():
+            continue
+        if task_context is not None and slot.text_start >= task_context.start():
+            continue
+        clause_start = max(
+            (
+                boundary.end()
+                for boundary in boundaries
+                if boundary.end() <= slot.text_start
+            ),
+            default=0,
+        )
+        clause_end = min(
+            (
+                boundary.start()
+                for boundary in boundaries
+                if boundary.start() >= slot.text_end
+            ),
+            default=len(text),
+        )
+        if question_start is not None and question_start.start() >= slot.text_end:
+            clause_end = min(clause_end, question_start.start())
+        clause = text[clause_start:clause_end]
+        if conditional_clause.match(clause):
+            continue
+        if _is_quantity_operation_prompt(clause):
+            continue
+        entity, _ = _quantity_entity_and_measure_label(text, slot, slots)
+        if (
+            entity is not None
+            and entity not in _GENERIC_QUANTITY_ROLE_DESCRIPTORS
+            and re.fullmatch(
+                r"(?:第[一二两三四五六七八九十\d]+"
+                r"(?:段|项|个|份|组|部分|者))",
+                entity,
+            )
+            is None
+        ):
+            declaration_ids.append(slot.slot_id)
+    return tuple(declaration_ids)
+
+
+def _non_declarative_quantity_slot_ids(
+    text: str,
+    slots: tuple[AbstractNumericSlot, ...],
+) -> frozenset[str]:
+    question_start = re.search(
+        r"(?:请问|问|求|计算|取)(?:出|得|算)?"
+        r"|(?:两者|二者|两个数值|两项|两段|两件|两数|两量|两处|两读数|它们)?"
+        r"(?:之间的|的)?(?:相差|相距|相隔|相离|相去|隔开|"
+        r"差值|差量|差额|差距|差异|差别|之差)"
+        r"|(?:绝对差|绝对差值|绝对差额|绝对值)"
+        r"|(?:是多少|为多少|多少|几(?:个|米|厘米|元|岁|步|度|格|许|何)?)"
+        r"(?=[？?。！!，,；; ]|$)",
+        text,
+    )
+    task_context = re.search(
+        r"(?:题目|问题|例题|已知|假设|假如|如果|若|设定)"
+        r"(?:[：:]|\s)",
+        text,
+    )
+    conditional_clause = re.compile(
+        r"^\s*(?:如果|假如|假设|若|要是|倘若|设若|设定为)"
+    )
+    boundaries = tuple(re.finditer(r"[，,、；;。！？!?]", text))
+    excluded: set[str] = set()
+    for slot in slots:
+        if question_start is not None and slot.text_start >= question_start.start():
+            excluded.add(slot.slot_id)
+            continue
+        if task_context is not None and slot.text_start >= task_context.start():
+            excluded.add(slot.slot_id)
+            continue
+        clause_start = max(
+            (
+                boundary.end()
+                for boundary in boundaries
+                if boundary.end() <= slot.text_start
+            ),
+            default=0,
+        )
+        clause = text[clause_start : slot.text_start]
+        if conditional_clause.match(clause):
+            excluded.add(slot.slot_id)
+    return frozenset(excluded)
+
+
+def _has_partial_change_sequence(
+    text: str,
+    slots: tuple[AbstractNumericSlot, ...] | None = None,
+) -> bool:
     numbers = list(re.finditer(_SHADOW_NUMBER, text))
-    if len(numbers) < 2 or not any(
-        text.rfind(marker, 0, numbers[0].start()) >= 0
-        for marker in _TREND_START_MARKERS
-    ):
+    if len(numbers) < 2:
         return False
-    movement_cues = (
-        *_INCREASE_CUES,
-        *_DECREASE_CUES,
-        "变化",
-        "变动",
-        "改变量",
-        "加",
+    has_explicit_baseline = _has_trend_baseline(
+        text,
+        numbers[0].start(),
     )
-    return all(
-        any(cue in text[before.end() : after.start()] for cue in movement_cues)
-        for before, after in zip(numbers, numbers[1:])
+    first_slot = (
+        _slot_at_start(slots, numbers[0].start())
+        if slots is not None
+        else None
     )
+    has_entity_anchored_baseline = (
+        first_slot is not None
+        and _quantity_entity_and_measure_label(
+            text,
+            first_slot,
+            slots or (),
+        )[0]
+        is not None
+    )
+    if not has_explicit_baseline and not has_entity_anchored_baseline:
+        return False
+    for before, after in zip(numbers, numbers[1:]):
+        before_slot = _slot_at_start(slots, before.start()) if slots else None
+        transition_start = (
+            before_slot.text_end if before_slot is not None else before.end()
+        )
+        transition = text[transition_start : after.start()]
+        if not (
+            _has_directional_change_signal(transition)
+            or any(
+                cue in transition
+                for cue in ("变化", "变动", "改变量", "加")
+            )
+        ):
+            return False
+    return True
 
 
 def _partial_question_frame(
@@ -3328,6 +3614,7 @@ _QUANTITY_MEASURE_LABELS = (
     "厚度",
     "深度",
     "水位",
+    "水温",
     "面积",
     "速度",
     "持续时间",
@@ -3690,6 +3977,7 @@ def _quantity_entity_and_measure_label(
     if (
         boundary
         and not previous_slots
+        and not any(item.text_end <= slot.text_start for item in slots)
         and text[boundary - 1 : boundary] in {"，", ","}
         and re.fullmatch(
             rf"[{_CJK_CODEPOINT_RANGES}]{{1,12}}|[A-Za-z][A-Za-z0-9_-]*",
@@ -3810,6 +4098,19 @@ def _quantity_entity_and_measure_label(
         "",
         prefix,
     )
+    prefix = re.sub(
+        r"(?:一开始(?:只|有|只有|为|是)?|起初(?:只有|为|是)?|"
+        r"最初(?:只有|为|是)?|初始(?:读数|测值|数值|值)?|"
+        r"起始(?:读数|测值|数值|值)?|起测(?:读数|测值|数值|值)?|"
+        r"初读数|开端(?:读数|测值|数值|值))$",
+        "",
+        prefix,
+    )
+    if not measure_label and re.match(
+        r"^(?:随后|继而|接着|之后|然后|后来|紧接着|旋即|转而|再)",
+        prefix,
+    ):
+        return None, measure_label
     for cue, _ in _MEASUREMENT_TIMEPOINTS:
         if prefix.startswith(cue):
             prefix = prefix[len(cue) :].lstrip(" 的")
@@ -4330,13 +4631,47 @@ def _change_direction_from_text(
         if morpheme in text
     )
     directions = {direction for _, direction in morphemes}
+    if len(directions) == 1:
+        direction = next(iter(directions))
+        matched = ",".join(
+            morpheme
+            for morpheme, candidate in morphemes
+            if candidate is direction
+        )
+        return direction, f"trend_morpheme:{matched}:{direction.value}"
+    if morphemes:
+        return None, None
+
+    feature_morphemes = tuple(
+        (morpheme, ChangeDirection.INCREASE)
+        for morpheme in _INCREASE_DIRECTION_FEATURES
+        if morpheme in text
+    ) + tuple(
+        (morpheme, ChangeDirection.DECREASE)
+        for morpheme in _DECREASE_DIRECTION_FEATURES
+        if morpheme in text
+    )
+    directions = {direction for _, direction in feature_morphemes}
     if len(directions) != 1:
         return None, None
     direction = next(iter(directions))
     matched = ",".join(
-        morpheme for morpheme, candidate in morphemes if candidate is direction
+        morpheme
+        for morpheme, candidate in feature_morphemes
+        if candidate is direction
     )
-    return direction, f"trend_morpheme:{matched}:{direction.value}"
+    return direction, f"trend_direction_feature:{matched}:{direction.value}"
+
+
+def _has_directional_change_signal(text: str) -> bool:
+    return any(cue in text for cue in (*_INCREASE_CUES, *_DECREASE_CUES)) or any(
+        morpheme in text
+        for morpheme in (
+            set(_CHANGE_MORPHEMES)
+            | _INCREASE_DIRECTION_FEATURES
+            | _DECREASE_DIRECTION_FEATURES
+        )
+    )
 
 
 def _change_query_intent(
@@ -4354,6 +4689,16 @@ def _change_query_intent(
                 else ChangeDirection.DECREASE
             )
     return direction, True
+
+
+def _has_directed_comparison_query(text: str) -> bool:
+    return re.search(
+        r"(?:比起|相比|相较|相对于|(?<!对)比)"
+        r"[^，,。！？!?]{0,16}"
+        r"(?:更|较)?(?:高|低|长|短|深|浅|重|轻|多|少|大|小|快|慢)"
+        r"(?:出|了)?\s*(?:多少|几(?:何)?|多大|几(?:米|厘米|个|元|岁))",
+        text,
+    ) is not None
 
 
 def _is_change_quantity_reference(text: str) -> bool:
@@ -4385,6 +4730,14 @@ def _is_change_quantity_reference(text: str) -> bool:
         )
         or re.search(
             r"(?:前后|先后).{0,8}(?:相差|差值|差量|变化|改变|变动)",
+            text,
+        )
+        or re.search(
+            r"(?:最终|终值|末值|末尾|终点|结束时|收尾时|期末)"
+            r"(?:与|相对|较|对照|相比)"
+            r"(?:起点|起始(?:值)?|初值|基线|开场|开始)"
+            r"(?:的)?(?:净)?(?:相差|差值|差量|变化|变动)"
+            r"(?:是|为)?(?:多少|几|多大|几何)",
             text,
         )
     )
@@ -4450,7 +4803,13 @@ def _ratio_entity_label(text: str) -> str | None:
     segment = _ABSTRACT_QUANTITY_PATTERN.sub(" ", segment)
     segment = re.sub(_SHADOW_NUMBER, " ", segment)
     segment = re.sub(
-        r"^(?:已知|那么|则|求|计算|请问|请)\s*",
+        r"(?:的)?(?:倍数|比例|比值)(?:关系)?"
+        r"(?:如何|怎样|怎么样|几何|是多少|为多少|是几|多少)?\s*$",
+        "",
+        segment,
+    )
+    segment = re.sub(
+        r"^(?:已知|那么|则|求|计算|请问|请|问)\s*",
         "",
         segment,
     )
@@ -4519,6 +4878,7 @@ class InputSemanticParser:
             trend is None
             and _has_partial_change_sequence(
                 semantic_text,
+                slots,
             )
             and (
                 _is_change_quantity_reference(semantic_text)
@@ -4583,7 +4943,6 @@ class InputSemanticParser:
                 assertions.append(difference)
                 selected.extend((difference.left_slot, difference.right_slot))
                 difference_requested = True
-
         if (
             not assertions
             and not unresolved_change_sequence
@@ -4609,6 +4968,12 @@ class InputSemanticParser:
             if assertions
             else ()
         )
+        declaration_slot_ids = _declarative_observation_slot_ids(
+            semantic_text,
+            slots,
+            tuple(assertions),
+            difference_requested,
+        )
         role_binding = _resolve_semantic_role_binding(
             tuple(assertions) + part_whole_premises,
             slots,
@@ -4631,6 +4996,7 @@ class InputSemanticParser:
                 resolution_evidence=tuple(resolution_evidence),
                 premise_assertions=part_whole_premises,
                 role_binding_state=role_binding_state,
+                declaration_slot_ids=declaration_slot_ids,
             ),
             unit_conversions=unit_conversions,
         )
@@ -4664,10 +5030,7 @@ class InputSemanticParser:
         ):
             return None
         first_number = numbers[0]
-        if not any(
-            text.rfind(marker, 0, first_number.start()) >= 0
-            for marker in _TREND_START_MARKERS
-        ):
+        if not _has_trend_baseline(text, first_number.start()):
             return None
         directions = []
         for before_slot, after_slot in zip(concrete_path, concrete_path[1:]):
@@ -4769,10 +5132,7 @@ class InputSemanticParser:
         slots: tuple[AbstractNumericSlot, ...],
         numbers: list[re.Match[str]],
     ) -> tuple[ChangeDirectionAssertion, tuple[str, ...], str] | None:
-        if len(numbers) < 2 or not any(
-            text.rfind(marker, 0, numbers[0].start()) >= 0
-            for marker in _TREND_START_MARKERS
-        ):
+        if len(numbers) < 2:
             return None
 
         path_slots = tuple(
@@ -4788,10 +5148,26 @@ class InputSemanticParser:
             for slot in concrete_path[1:]
         ):
             return None
+        has_explicit_baseline = _has_trend_baseline(
+            text,
+            numbers[0].start(),
+        )
+        has_entity_anchored_baseline = (
+            _quantity_entity_and_measure_label(
+                text,
+                concrete_path[0],
+                slots,
+            )[0]
+            is not None
+        )
+        if not has_explicit_baseline and not has_entity_anchored_baseline:
+            return None
 
         directions = []
-        for before_number, amount_number in zip(numbers, numbers[1:]):
-            transition = text[before_number.end() : amount_number.start()]
+        for before_slot, amount_number in zip(
+            concrete_path, numbers[1:]
+        ):
+            transition = text[before_slot.text_end : amount_number.start()]
             direction, _ = _change_direction_from_text(transition)
             if (
                 direction is None
@@ -4801,7 +5177,7 @@ class InputSemanticParser:
                 return None
             directions.append(direction)
 
-        suffix = text[numbers[-1].end() :]
+        suffix = text[concrete_path[-1].text_end :]
         requested_direction, magnitude_requested = _change_query_intent(suffix)
         final_value_requested = _is_final_value_query(suffix)
         net_change_requested = _is_change_quantity_reference(suffix)
@@ -4837,10 +5213,7 @@ class InputSemanticParser:
     ) -> bool:
         if len(numbers) < 2:
             return False
-        if not any(
-            text.rfind(marker, 0, numbers[0].start()) >= 0
-            for marker in _TREND_START_MARKERS
-        ):
+        if not _has_trend_baseline(text, numbers[0].start()):
             return False
         return all(
             any(
@@ -5190,7 +5563,7 @@ class InputSemanticParser:
                 and re.search(
                     r"(?:请问|问|求|计算)?(?:一下)?"
                     r"(?:两者|二者)?(?:的)?"
-                    r"(?:倍数|比例|比值)关系"
+                    r"(?:倍数(?:关系)?|比例关系|比值关系)"
                     r"(?:如何|怎样|怎么样|几何|是多少|为多少|是几|多少)?"
                     r"[？?。！! ]*$",
                     text,
@@ -5452,6 +5825,7 @@ class InputSemanticParser:
         text: str,
         slots: tuple[AbstractNumericSlot, ...],
     ) -> QuantityDifferenceAssertion | None:
+        numbers = list(re.finditer(_SHADOW_NUMBER, text))
         directed_comparison = re.search(
             r"(?:比起|相比|相较|相对于|比(?!例|率|重|分|值|较)).{0,16}"
             r"(?:更|较|高|低|长|短|深|浅|重|轻|多|少|大|小)",
@@ -5481,11 +5855,15 @@ class InputSemanticParser:
             rf"\s*(?:{_ABSTRACT_UNIT_PATTERN})?(?:[。！？!?])?$",
             text,
         )
+        question_tail = text[numbers[-1].end() :] if numbers else ""
+        pairwise_relation = _has_pairwise_difference_request(text)
         if (
             directed_comparison is not None
+            or InputSemanticParser._has_trend_structure(text, numbers)
             or (
                 symmetric_difference is None
                 and trailing_difference is None
+                and not pairwise_relation
             )
         ):
             return None
@@ -5495,6 +5873,26 @@ class InputSemanticParser:
             slots,
             key=lambda slot: slot.text_start,
         )
+        left_entity, left_measure = _quantity_entity_and_measure_label(
+            text,
+            left_slot,
+            slots,
+        )
+        right_entity, right_measure = _quantity_entity_and_measure_label(
+            text,
+            right_slot,
+            slots,
+        )
+        if (
+            left_entity
+            and right_entity
+            and left_entity == right_entity
+            and left_measure
+            and right_measure
+            and _canonical_quantity_measure_label(left_measure)
+            != _canonical_quantity_measure_label(right_measure)
+        ):
+            return None
         return QuantityDifferenceAssertion(
             left_slot=left_slot.slot_id,
             right_slot=right_slot.slot_id,
@@ -9354,11 +9752,16 @@ class ConversationSession:
         max_reference_age: int = 8,
         premise_truth_reporter: PremiseTruthReporter | None = None,
         phase: str = "session",
+        pending_clarification_window: int = 10,
     ) -> None:
         if reference_window < 1:
             raise ValueError("reference_window must be positive")
         if not phase.strip():
             raise ValueError("phase must be a non-empty audit label")
+        if not 4 <= pending_clarification_window <= 20:
+            raise ValueError(
+                "pending_clarification_window must be between 4 and 20 turns"
+            )
         self.shared = shared or SharedMemory()
         self.premise_truth_reporter = (
             premise_truth_reporter or PremiseTruthReporter()
@@ -9366,17 +9769,25 @@ class ConversationSession:
         self.input_semantic_parser = InputSemanticParser()
         self.reference_window = reference_window
         self.max_reference_age = max_reference_age
+        self.pending_clarification_window = pending_clarification_window
         self.phase = phase
         self._active_input_text = ""
         self.turn = 0
         self.active_topic: str | None = None
         self.pending: dict[str, Pending] = {}
+        self.pending_quantity_clarification: (
+            PendingQuantityClarification | None
+        ) = None
+        self.closed_quantity_clarifications: list[
+            PendingQuantityClarificationClosure
+        ] = []
         self.references: deque[Reference] = deque(maxlen=64)
         self.quantitative_facts: list[QuantitativeFact] = []
         self._facts_by_alias: dict[str, list[QuantitativeFact]] = {}
         self._latest_fact_by_measure: dict[
             tuple[str, str, str | None], QuantitativeFact
         ] = {}
+        self._quantity_topic: QuantityTopicContext | None = None
         self._quantitative_fact_positions: dict[int, int] = {}
         self._quantitative_alias_trie: dict[str, object] = {}
         self.session_aliases: dict[str, str] = {}
@@ -9407,6 +9818,16 @@ class ConversationSession:
         self._active_input_text = raw
         self.last_semantic_route = None
         self.last_semantic_handler = None
+        pending_clarification = self.pending_quantity_clarification
+        if (
+            pending_clarification is not None
+            and self.turn - pending_clarification.created_turn
+            > self.pending_clarification_window
+        ):
+            self._close_pending_quantity_clarification(
+                "expired_by_timeout",
+                trace,
+            )
         if not raw:
             return self._finish(Response(Outcome.NO_EVIDENCE, "Empty input."), trace)
 
@@ -9474,7 +9895,19 @@ class ConversationSession:
                 trace,
             )
 
-        if raw in {"取消", "算了"}:
+        if _is_cancellation_utterance(raw):
+            if self.pending_quantity_clarification is not None:
+                self._close_pending_quantity_clarification(
+                    "cancelled",
+                    trace,
+                )
+                return self._finish(
+                    Response(
+                        Outcome.ANSWERED,
+                        "Cancelled the pending quantity clarification.",
+                    ),
+                    trace,
+                )
             pending = self.pending.get(self.active_topic or "")
             if pending is None:
                 return self._finish(
@@ -9486,6 +9919,10 @@ class ConversationSession:
                 Response(Outcome.ANSWERED, f"Cancelled pending item: {pending.question}."),
                 trace,
             )
+
+        expired_choice = self._resolve_expired_quantity_choice(raw, trace)
+        if expired_choice is not None:
+            return self._finish(expired_choice, trace)
 
         if self._unsafe_prefix(raw):
             trace.extend(("syntax_analysis", "simple_match", "detailed_match"))
@@ -9523,6 +9960,20 @@ class ConversationSession:
             if interpretation is not None
             else _extract_abstract_slots(relation_input)
         )
+        if not semantic_slots and not _is_quantitative_reference_request(
+            normalized,
+            tuple(
+                fact.measure_label
+                for fact in self.quantitative_facts
+                if fact.measure_label
+            ),
+        ):
+            clarification_response = self._resolve_pending_quantity_choice(
+                normalized,
+                trace,
+            )
+            if clarification_response is not None:
+                return self._finish(clarification_response, trace)
         semantic_route = SEMANTIC_DISPATCH_TREE.route(effective_semantics)
         self.last_semantic_route = semantic_route
         for declaration in unit_conversions:
@@ -9763,7 +10214,21 @@ class ConversationSession:
             if operation_prompt
             else None
         )
-        if not _contradictory_quantity_details(relation_input):
+        declaration_slot_ids = effective_semantics.declaration_slot_ids
+        if not declaration_slot_ids:
+            declaration_slot_ids = _declarative_observation_slot_ids(
+                relation_input,
+                semantic_slots or (),
+                effective_semantics.assertions,
+                effective_semantics.difference_requested,
+            )
+        if (
+            not _contradictory_quantity_details(relation_input)
+            and (
+                not self._contains_unsupported_negation(normalized)
+                or _is_structured_quantity_correction(normalized)
+            )
+        ):
             if declared_prefix is not None:
                 declaration = self.input_semantic_parser.parse(declared_prefix)
                 self._remember_quantitative_facts(
@@ -9774,17 +10239,39 @@ class ConversationSession:
                     trace,
                 )
                 trace.append("quantity_fact_write_scope:explicit_declaration_clause")
+            elif declaration_slot_ids:
+                declaration_slots = tuple(
+                    slot
+                    for slot in semantic_slots or ()
+                    if slot.slot_id in declaration_slot_ids
+                )
+                self._remember_quantitative_facts(
+                    relation_input,
+                    declaration_slots,
+                    InputSemantics(),
+                    unit_conversions,
+                    trace,
+                )
+                trace.append(
+                    "quantity_fact_write_scope:declarative_clause_slots="
+                    + ",".join(declaration_slot_ids)
+                )
             elif (
                 not arithmetic_request
                 and not unresolved_numeric_binding
                 and not operation_prompt
             ):
+                non_declarative_slot_ids = _non_declarative_quantity_slot_ids(
+                    relation_input,
+                    semantic_slots or (),
+                )
                 self._remember_quantitative_facts(
                     relation_input,
                     semantic_slots,
                     effective_semantics,
                     unit_conversions,
                     trace,
+                    excluded_slot_ids=non_declarative_slot_ids,
                 )
             elif semantic_slots and operation_prompt and not arithmetic_request:
                 self._remember_quantitative_facts(
@@ -9933,12 +10420,34 @@ class ConversationSession:
                 SemanticSpecies.CHANGE_NET,
                 SemanticSpecies.CHANGE_CUMULATIVE,
             }
-            and (
-                change.magnitude_requested
-                or change.final_value_requested
-            )
-            and semantic_slots is not None
         ):
+            if semantic_slots is None:
+                trace.append("semantic_change_sequence_unresolved:missing_slots")
+                return self._finish(
+                    Response(
+                        Outcome.NEED_INPUT,
+                        "The change operation has no bound quantity sequence.",
+                        missing=("ordered quantity sequence",),
+                    ),
+                    trace,
+                )
+            if not change.magnitude_requested and not change.final_value_requested:
+                trace.append(
+                    "semantic_change_sequence_evaluation:"
+                    f"route={semantic_route.species.value};"
+                    f"measure={change.measure.value};intent=missing"
+                )
+                return self._finish(
+                    Response(
+                        Outcome.NEED_INPUT,
+                        "Specify whether to report the final value or a change amount.",
+                        missing=("change query intent",),
+                        evidence=(
+                            "the quantity sequence is bound but the requested change operation is unresolved",
+                        ),
+                    ),
+                    trace,
+                )
             slots_by_id = {slot.slot_id: slot for slot in semantic_slots}
             path_ids = change.waypoint_slots or (
                 change.before_slot,
@@ -9947,10 +10456,20 @@ class ConversationSession:
             path = tuple(
                 slots_by_id.get(slot_id) for slot_id in path_ids
             )
-            if all(slot is not None for slot in path):
-                concrete_path = tuple(
-                    slot for slot in path if slot is not None
+            if not all(slot is not None for slot in path):
+                trace.append("semantic_change_sequence_unresolved:unbound_waypoint")
+                return self._finish(
+                    Response(
+                        Outcome.NEED_INPUT,
+                        "The change operation does not bind every quantity in its sequence.",
+                        missing=("bound change-sequence quantities",),
+                    ),
+                    trace,
                 )
+            concrete_path = tuple(
+                slot for slot in path if slot is not None
+            )
+            if concrete_path:
                 before_slot = concrete_path[0]
                 after_slot = concrete_path[-1]
                 if len(concrete_path) > 2 or change.is_delta_sequence:
@@ -10275,7 +10794,7 @@ class ConversationSession:
             ),
             None,
         )
-        if effective_semantics.difference_requested:
+        if effective_semantics.difference_requested or difference is not None:
             if (
                 semantic_route is not None
                 and semantic_route.species is SemanticSpecies.DIFFERENCE
@@ -10538,7 +11057,10 @@ class ConversationSession:
                 trace,
             )
 
-        if self._contains_unsupported_negation(normalized):
+        if (
+            self._contains_unsupported_negation(normalized)
+            and not _is_structured_quantity_correction(normalized)
+        ):
             return self._finish(
                 Response(Outcome.NO_EVIDENCE, "Negated or unparsed input was not partially consumed."),
                 trace,
@@ -10548,8 +11070,9 @@ class ConversationSession:
             effective_semantics.assertions
             or effective_semantics.premise_assertions
         )
-        difference_surface_requested = _has_absolute_difference_request(
-            normalized
+        difference_surface_requested = (
+            _has_absolute_difference_request(normalized)
+            or _has_pairwise_difference_request(normalized)
         )
         difference_binding = next(
             (
@@ -10602,6 +11125,24 @@ class ConversationSession:
             trace.append(
                 "semantic_difference_declined:unresolved_or_incompatible_operands"
             )
+            has_two_slots = semantic_slots is not None and len(semantic_slots) >= 2
+            same_dimension_pair = (
+                has_two_slots
+                and len(semantic_slots) == 2
+                and semantic_slots[0].feature == semantic_slots[1].feature
+            )
+            if not has_two_slots or same_dimension_pair:
+                return self._finish(
+                    Response(
+                        Outcome.NEED_INPUT,
+                        "The requested difference needs two clearly bound quantities.",
+                        missing=("operands",),
+                        evidence=(
+                            "difference operand binding is incomplete",
+                        ),
+                    ),
+                    trace,
+                )
             return self._finish(
                 Response(
                     Outcome.NO_EVIDENCE,
@@ -10668,6 +11209,21 @@ class ConversationSession:
             self.last_semantic_handler = semantic_route.path[-1]
             return self._finish(semantic_arithmetic, trace)
 
+        complete_difference_route = (
+            semantic_route is not None
+            and semantic_route.species is SemanticSpecies.DIFFERENCE
+            and valid_difference_binding
+        )
+        if complete_difference_route:
+            trace.append("semantic_difference_evaluation_fallthrough")
+            return self._finish(
+                Response(
+                    Outcome.NEED_INPUT,
+                    "The bound difference could not be evaluated; no seed relation was substituted.",
+                    missing=("difference evaluation",),
+                ),
+                trace,
+            )
         seed_relation = self._process_seed_relation(
             relation_input,
             trace,
@@ -10803,18 +11359,37 @@ class ConversationSession:
         unit_conversions: tuple[UnitConversionDeclaration, ...],
         trace: list[str],
         write_allowed: bool = True,
+        excluded_slot_ids: frozenset[str] = frozenset(),
     ) -> None:
         if not slots:
             return
-        observation_surface_identity = (
-            _quantity_observation_surface_identity(text)
-        )
-        explicit_update = any(cue in text for cue in _QUANTITY_UPDATE_CUES)
+        explicit_update = any(
+            cue in text for cue in _QUANTITY_UPDATE_CUES
+        ) or _is_structured_quantity_correction(self._active_input_text)
         timepoint_rank = _measurement_timepoint_rank(text)
+        topic_candidates: list[QuantitativeFact] = []
         for slot in slots:
             entity, measure_label = _quantity_entity_and_measure_label(
                 text, slot, slots
             )
+            topic = self._quantity_topic
+            inherited_entity = False
+            inherited_measure = False
+            if not entity and topic is not None and len(slots) == 1:
+                if measure_label:
+                    entity = topic.entity
+                    inherited_entity = True
+                elif explicit_update and slot.feature == topic.feature:
+                    factor, _, error, _ = _conversion_resolution(
+                        topic.unit,
+                        slot.unit,
+                        (*unit_conversions, *topic.unit_conversions),
+                    )
+                    if factor is not None and error is None:
+                        entity = topic.entity
+                        measure_label = topic.measure_label
+                        inherited_entity = True
+                        inherited_measure = True
             spans = _quantity_surface_spans(
                 text,
                 slot,
@@ -10824,6 +11399,26 @@ class ConversationSession:
             canonical_measure = (
                 _canonical_quantity_measure_label(measure_label)
                 if measure_label
+                else None
+            )
+            unit_feature_binding = (
+                not measure_label
+                and write_allowed
+                and bool(slot.unit and slot.feature)
+                and _abstract_unit_feature(slot.unit) == slot.feature
+            )
+            measure_binding_source = (
+                "explicit_label"
+                if measure_label
+                else "unit_feature"
+                if unit_feature_binding
+                else None
+            )
+            canonical_measure_key = (
+                canonical_measure
+                if canonical_measure is not None
+                else f"unit_feature:{slot.feature}"
+                if unit_feature_binding
                 else None
             )
             duplicate_suppression_decision = "not_evaluated"
@@ -10839,39 +11434,54 @@ class ConversationSession:
                 written: bool,
                 skip_reason: str | None,
             ) -> None:
-                self.last_quantity_memory_diagnostics.append(
-                    {
-                        **spans,
-                        "slot_id": slot.slot_id,
-                        "source_turn": self.turn,
-                        "canonical_entity_alias": entity,
-                        "raw_measure_label": measure_label,
-                        "canonical_measure_key": canonical_measure,
-                        "value": str(slot.value),
-                        "unit": slot.unit,
-                        "feature": slot.feature,
-                        "explicit_update": explicit_update,
-                        "duplicate_suppression_decision": (
-                            duplicate_suppression_decision
-                        ),
-                        "turn_ordering": dict(ordering_diagnostics),
-                        "written": written,
-                        "skip_reason": skip_reason,
-                    }
-                )
+                evidence = {
+                    **spans,
+                    "slot_id": slot.slot_id,
+                    "source_turn": self.turn,
+                    "canonical_entity_alias": entity,
+                    "raw_measure_label": measure_label,
+                    "canonical_measure_key": canonical_measure_key,
+                    "value": str(slot.value),
+                    "unit": slot.unit,
+                    "feature": slot.feature,
+                    "explicit_update": explicit_update,
+                    "duplicate_suppression_decision": (
+                        duplicate_suppression_decision
+                    ),
+                    "turn_ordering": dict(ordering_diagnostics),
+                    "written": written,
+                    "skip_reason": skip_reason,
+                }
+                if measure_binding_source == "unit_feature":
+                    evidence["measure_binding_source"] = measure_binding_source
+                    evidence["measure_feature"] = slot.feature
+                self.last_quantity_memory_diagnostics.append(evidence)
 
             if semantics.assertions and not semantics.selected_slot_ids:
                 record_diagnostic(False, "unselected_semantic_slots")
                 continue
-            if not measure_label:
+            if not measure_label and (
+                not slot.unit
+                or not slot.feature
+                or _abstract_unit_feature(slot.unit) != slot.feature
+                or not write_allowed
+            ):
                 trace.append(
                     f"quantity_fact_skipped:missing_measure_binding;"
                     f"turn={self.turn};slot={slot.slot_id}"
                 )
                 record_diagnostic(False, "missing_measure_binding")
                 continue
-            canonical_measure = _canonical_quantity_measure_label(measure_label)
-            if not spans["measure_span_matches_label"]:
+            canonical_measure = (
+                _canonical_quantity_measure_label(measure_label)
+                if measure_label
+                else None
+            )
+            if (
+                measure_label
+                and not inherited_measure
+                and not spans["measure_span_matches_label"]
+            ):
                 trace.append(
                     f"quantity_fact_skipped:measure_surface_mismatch;"
                     f"turn={self.turn};slot={slot.slot_id};"
@@ -10887,13 +11497,23 @@ class ConversationSession:
                 )
                 record_diagnostic(False, "missing_entity_binding")
                 continue
-            if not spans["entity_span_matches_alias"]:
+            if not inherited_entity and not spans["entity_span_matches_alias"]:
                 trace.append(
                     f"quantity_fact_skipped:entity_surface_mismatch;"
                     f"turn={self.turn};slot={slot.slot_id};"
                     f"alias={entity}"
                 )
                 record_diagnostic(False, "entity_surface_mismatch")
+                continue
+            if not measure_label and re.search(
+                r"(?:的|在|处于|情况下|条件下|标准大气压)",
+                entity,
+            ):
+                trace.append(
+                    f"quantity_fact_skipped:missing_measure_binding;"
+                    f"turn={self.turn};slot={slot.slot_id}"
+                )
+                record_diagnostic(False, "ambiguous_implicit_entity")
                 continue
             allowed_features = _MEASURE_FEATURE_CONSTRAINTS.get(
                 canonical_measure
@@ -10907,6 +11527,13 @@ class ConversationSession:
                 record_diagnostic(False, "measure_unit_mismatch")
                 continue
             if not write_allowed:
+                trace.append(
+                    f"quantity_fact_skipped:question_operand_not_declaration;"
+                    f"turn={self.turn};slot={slot.slot_id}"
+                )
+                record_diagnostic(False, "question_operand_not_declaration")
+                continue
+            if slot.slot_id in excluded_slot_ids:
                 trace.append(
                     f"quantity_fact_skipped:question_operand_not_declaration;"
                     f"turn={self.turn};slot={slot.slot_id}"
@@ -10932,18 +11559,6 @@ class ConversationSession:
                 }
                 if len(prior_aliases) == 1:
                     aliases = (next(iter(prior_aliases)),)
-            if explicit_update and measure_label is None:
-                prior_labels = {
-                    previous.measure_label
-                    for previous in self.quantitative_facts
-                    if previous.aliases == aliases
-                    and previous.feature == slot.feature
-                }
-                if len(prior_labels) == 1:
-                    prior_label = next(iter(prior_labels))
-                    if prior_label is not None:
-                        measure_label = prior_label
-
             measure_key = (
                 aliases[0],
                 slot.feature,
@@ -10980,17 +11595,11 @@ class ConversationSession:
                     and previous_fact.value * factor == slot.value
                 )
 
-            duplicate = next(
-                (
-                    previous_fact
-                    for previous_fact in self.quantitative_facts
-                    if _quantity_observation_surface_identity(
-                        previous_fact.source_text
-                    )
-                    == observation_surface_identity
-                    if is_same_observation(previous_fact)
-                ),
-                None,
+            duplicate = (
+                previous
+                if previous is not None
+                and is_same_observation(previous)
+                else None
             )
             if duplicate is not None:
                 duplicate_suppression_decision = (
@@ -11004,6 +11613,7 @@ class ConversationSession:
                     f"duplicate_quantity_observation_suppressed:"
                     f"source_turn={duplicate.turn};slot={slot.slot_id}"
                 )
+                topic_candidates.append(duplicate)
                 record_diagnostic(False, "duplicate_observation")
                 continue
             duplicate_suppression_decision = "not_suppressed"
@@ -11025,6 +11635,18 @@ class ConversationSession:
             )
             self._index_quantitative_fact(fact)
             self.quantitative_facts.append(fact)
+            topic_candidates.append(fact)
+            pending_clarification = self.pending_quantity_clarification
+            if (
+                pending_clarification is not None
+                and fact.measure_label is not None
+                and _canonical_quantity_measure_label(fact.measure_label)
+                == pending_clarification.measure_key
+            ):
+                self._close_pending_quantity_clarification(
+                    "replaced_by_commitment",
+                    trace,
+                )
             ordering_diagnostics["latest_turn_after_write"] = fact.turn
             trace.append(
                 f"quantity_fact_recorded:turn={self.turn};"
@@ -11034,6 +11656,302 @@ class ConversationSession:
                 f"explicit_update={str(explicit_update).lower()}"
             )
             record_diagnostic(True, None)
+        if len(topic_candidates) == 1:
+            self._update_quantity_topic(topic_candidates[0])
+
+    def _resolve_pending_quantity_choice(
+        self,
+        text: str,
+        trace: list[str],
+    ) -> Response | None:
+        pending = self.pending_quantity_clarification
+        if pending is None:
+            return None
+        normalized = re.sub(r"[\s。.!！?？]+", "", text)
+        known_measure_labels = tuple(
+            fact.measure_label
+            for fact in self.quantitative_facts
+            if fact.measure_label
+        )
+        mentioned_measure_keys = {
+            _canonical_quantity_measure_label(label)
+            for label in _quantity_measure_labels(
+                normalized,
+                known_measure_labels,
+            )
+            if label and label in normalized
+        }
+        if mentioned_measure_keys and mentioned_measure_keys != {
+            pending.measure_key
+        }:
+            trace.append(
+                "quantity_clarification_choice:measure_mismatch"
+            )
+            return None
+
+        selected_aliases = tuple(
+            alias
+            for alias in pending.candidates
+            if _entity_alias_is_mentioned(
+                normalized,
+                alias,
+                allow_unlisted_left_context=True,
+            )
+        )
+        ordinal_alias = self._quantity_choice_by_ordinal(
+            normalized,
+            pending.candidates,
+        )
+        is_ordinal_choice = not selected_aliases and ordinal_alias is not None
+        if not selected_aliases and ordinal_alias is not None:
+            selected_aliases = (ordinal_alias,)
+        if not selected_aliases:
+            return None
+        if (
+            not is_ordinal_choice
+            and not self._is_quantity_choice_utterance(
+                normalized,
+                selected_aliases,
+            )
+        ):
+            if selected_aliases:
+                trace.append(
+                    "quantity_clarification_choice:non_response_input"
+                )
+            return None
+        if len(selected_aliases) > 1:
+            trace.append("quantity_clarification_choice:ambiguous")
+            return Response(
+                Outcome.NEED_INPUT,
+                "The clarification names multiple candidates; select one entity.",
+                missing=("one candidate entity",),
+                evidence=tuple(
+                    f"reference candidate: {alias}"
+                    for alias in selected_aliases
+                ),
+            )
+        if not selected_aliases:
+            return None
+
+        alias = selected_aliases[0]
+        matching_facts = [
+            fact
+            for fact in self.quantitative_facts
+            if alias in fact.aliases
+            and fact.measure_label is not None
+            and _canonical_quantity_measure_label(fact.measure_label)
+            == pending.measure_key
+        ]
+        if not matching_facts:
+            trace.append("quantity_clarification_choice:fact_unavailable")
+            return Response(
+                Outcome.NEED_INPUT,
+                "The selected entity no longer has a compatible remembered quantity.",
+                missing=("compatible quantity",),
+            )
+
+        selected = max(matching_facts, key=lambda fact: fact.turn)
+        self._close_pending_quantity_clarification(
+            "answered_by_selection",
+            trace,
+        )
+        trace.append(
+            f"reference_bind:{alias};source_turn={selected.turn};"
+            f"slot={selected.slot_id};clarification=true"
+        )
+        return Response(
+            Outcome.ANSWERED,
+            f"{format(selected.value.normalize(), 'f')} {selected.unit}".strip(),
+            evidence=(
+                f"reference binding: {alias}; source turn={selected.turn}; "
+                f"slot={selected.slot_id}",
+                f"measure: {selected.measure_label or ''}",
+                f"clarification for: {pending.question}",
+            ),
+        )
+
+    def _close_pending_quantity_clarification(
+        self,
+        reason: str,
+        trace: list[str],
+    ) -> PendingQuantityClarificationClosure | None:
+        pending = self.pending_quantity_clarification
+        if pending is None:
+            return None
+        closure = PendingQuantityClarificationClosure(
+            question=pending.question,
+            measure_key=pending.measure_key,
+            candidates=pending.candidates,
+            created_turn=pending.created_turn,
+            closed_turn=self.turn,
+            reason=reason,
+        )
+        self.closed_quantity_clarifications.append(closure)
+        self.pending_quantity_clarification = None
+        if reason == "expired_by_timeout":
+            trace.append(
+                "quantity_clarification_expired:"
+                f"created_turn={pending.created_turn};"
+                f"current_turn={self.turn}"
+            )
+        else:
+            legacy_reason = {
+                "answered_by_selection": "answered",
+                "replaced_by_commitment": "replaced_by_commitment",
+                "replaced_by_clarification": "replaced_by_clarification",
+                "cancelled": "cancelled",
+            }[reason]
+            trace.append(
+                f"quantity_clarification_closed:{legacy_reason}"
+            )
+        trace.append(
+            "quantity_clarification_closure_audit:"
+            f"reason={reason};created_turn={pending.created_turn};"
+            f"closed_turn={self.turn};measure={pending.measure_key};"
+            f"candidate_count={len(pending.candidates)}"
+        )
+        return closure
+
+    def _resolve_expired_quantity_choice(
+        self,
+        text: str,
+        trace: list[str],
+    ) -> Response | None:
+        if self.pending_quantity_clarification is not None:
+            return None
+        normalized = re.sub(r"[\s。.!！?？]+", "", text)
+        known_measure_labels = tuple(
+            fact.measure_label
+            for fact in self.quantitative_facts
+            if fact.measure_label
+        )
+        mentioned_measure_keys = {
+            _canonical_quantity_measure_label(label)
+            for label in _quantity_measure_labels(
+                normalized,
+                known_measure_labels,
+            )
+            if label and label in normalized
+        }
+        for closure in reversed(self.closed_quantity_clarifications):
+            if closure.reason != "expired_by_timeout":
+                continue
+            if mentioned_measure_keys and mentioned_measure_keys != {
+                closure.measure_key
+            }:
+                continue
+            selected_aliases = tuple(
+                alias
+                for alias in closure.candidates
+                if _entity_alias_is_mentioned(
+                    normalized,
+                    alias,
+                    allow_unlisted_left_context=True,
+                )
+            )
+            ordinal_alias = self._quantity_choice_by_ordinal(
+                normalized,
+                closure.candidates,
+            )
+            is_choice = (
+                ordinal_alias is not None
+                and not selected_aliases
+            ) or (
+                len(selected_aliases) == 1
+                and self._is_quantity_choice_utterance(
+                    normalized,
+                    selected_aliases,
+                )
+            )
+            if not is_choice:
+                continue
+            trace.append(
+                "quantity_clarification_late_choice_rejected:"
+                f"created_turn={closure.created_turn};"
+                f"closed_turn={closure.closed_turn}"
+            )
+            return Response(
+                Outcome.NEED_INPUT,
+                "That clarification has expired. Please ask the quantity question again.",
+                missing=("a current quantity clarification",),
+                evidence=(
+                    f"expired clarification: created turn={closure.created_turn}; "
+                    f"closed turn={closure.closed_turn}",
+                    f"expiration reason: {closure.reason}",
+                ),
+            )
+        return None
+
+    @staticmethod
+    def _is_quantity_choice_utterance(
+        text: str,
+        selected_aliases: tuple[str, ...],
+    ) -> bool:
+        if _is_cancellation_utterance(text):
+            return False
+        for alias in selected_aliases:
+            if text == alias or text == f"{alias}的":
+                return True
+            escaped_alias = re.escape(alias)
+            if re.fullmatch(
+                rf"(?:我是)?(?:问|指|说)(?:的是)?{escaped_alias}(?:的)?",
+                text,
+            ) or re.fullmatch(
+                rf"(?:是|确认是|对，是){escaped_alias}(?:的)?",
+                text,
+            ):
+                return True
+            if re.fullmatch(
+                rf"(?:选择|选|就选|用|查|看){escaped_alias}(?:的)?",
+                text,
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _quantity_choice_by_ordinal(
+        text: str,
+        candidates: tuple[str, ...],
+    ) -> str | None:
+        match = re.fullmatch(
+            r"第(?P<ordinal>[一二三四五六七八九十\d]+)"
+            r"(?:个|位|项|名|个候选)?",
+            text,
+        )
+        if match is None:
+            return None
+        token = match.group("ordinal")
+        if token.isdigit():
+            index = int(token)
+        else:
+            chinese_values = {
+                "一": 1,
+                "二": 2,
+                "三": 3,
+                "四": 4,
+                "五": 5,
+                "六": 6,
+                "七": 7,
+                "八": 8,
+                "九": 9,
+                "十": 10,
+            }
+            index = chinese_values.get(token, 0)
+        if index < 1 or index > len(candidates):
+            return None
+        return candidates[index - 1]
+
+    def _update_quantity_topic(self, fact: QuantitativeFact) -> None:
+        if not fact.aliases or not fact.measure_label:
+            return
+        self._quantity_topic = QuantityTopicContext(
+            entity=fact.aliases[0],
+            measure_label=fact.measure_label,
+            feature=fact.feature,
+            unit=fact.unit,
+            source_turn=fact.turn,
+            unit_conversions=fact.unit_conversions,
+        )
 
     def _index_quantitative_fact(self, fact: QuantitativeFact) -> None:
         self._quantitative_fact_positions[id(fact)] = len(
@@ -11092,6 +12010,31 @@ class ConversationSession:
             )
             if has_unembedded_match:
                 mentioned.add(alias)
+
+        aliases_by_context_head: dict[str, set[str]] = {}
+        for alias in self._facts_by_alias:
+            match = re.fullmatch(
+                rf"[{_CJK_CODEPOINT_RANGES}]+?"
+                rf"(?:中|内|上|下|里|处)"
+                rf"(?P<head>[{_CJK_CODEPOINT_RANGES}]{{2,}})",
+                alias,
+            )
+            if match is not None:
+                aliases_by_context_head.setdefault(
+                    match.group("head"),
+                    set(),
+                ).add(alias)
+        for head, contextual_aliases in aliases_by_context_head.items():
+            if (
+                len(contextual_aliases) == 1
+                and head not in self._facts_by_alias
+                and _entity_alias_is_mentioned(
+                    text,
+                    head,
+                    allow_unlisted_left_context=True,
+                )
+            ):
+                mentioned.update(contextual_aliases)
         return mentioned
 
     def _process_implicit_quantitative_reference(
@@ -11293,6 +12236,157 @@ class ConversationSession:
             ),
         )
 
+    def _process_omitted_entity_measure_reference(
+        self,
+        text: str,
+        trace: list[str],
+    ) -> Response | None:
+        if any(cue in text for cue in ("它", "此", "该", "那", "这", "上述", "前述")):
+            return None
+        known_labels = tuple(
+            fact.measure_label
+            for fact in self.quantitative_facts
+            if fact.measure_label
+        )
+        requested_labels = {
+            _canonical_quantity_measure_label(label)
+            for label in _quantity_measure_labels(text, known_labels)
+            if label
+            and label not in _GENERIC_QUANTITY_MEASURE_LABELS
+            and label in text
+        }
+        if not requested_labels:
+            return None
+        text_labels = [
+            label
+            for label in _quantity_measure_labels(text, known_labels)
+            if label and label in text
+        ]
+        measure_start = min(text.find(label) for label in text_labels)
+        request_prefix = text[:measure_start]
+        request_prefix = re.sub(
+            r"^(?:请问|麻烦|请|帮我|查询|查阅|调取|读取|报告|回报|告诉我|"
+            r"测一下|查一下|看一下|的|关于|至于|当前|现在|该)?",
+            "",
+            request_prefix,
+        )
+        if request_prefix.strip(" \t：:,，"):
+            return None
+
+        latest_by_binding: dict[
+            tuple[str, str, str | None], list[QuantitativeFact]
+        ] = {}
+        feature_filter = _reference_feature_filter(text)
+        for fact in self.quantitative_facts:
+            measure = (
+                _canonical_quantity_measure_label(fact.measure_label)
+                if fact.measure_label
+                else None
+            )
+            if measure not in requested_labels:
+                continue
+            if feature_filter is not None and fact.feature not in {
+                feature_filter,
+                "mass"
+                if feature_filter == "dimension:M"
+                else f"dimension:{feature_filter.removeprefix('dimension:')}",
+            }:
+                continue
+            for alias in fact.aliases:
+                key = (alias, fact.feature, measure)
+                previous = latest_by_binding.get(key, [])
+                if not previous or fact.turn > previous[0].turn:
+                    latest_by_binding[key] = [fact]
+                elif fact.turn == previous[0].turn:
+                    previous.append(fact)
+
+        candidates = [
+            fact
+            for facts in latest_by_binding.values()
+            for fact in facts
+        ]
+        if not candidates:
+            return None
+        candidate_entities = {
+            alias for alias, _, _ in latest_by_binding
+        }
+        if len(candidate_entities) != 1 or len(candidates) != 1:
+            trace.append("reference_ambiguous:omitted_entity_measure")
+            if len(requested_labels) == 1 and len(candidate_entities) > 1:
+                measure_key = next(iter(requested_labels))
+                if self.pending_quantity_clarification is not None:
+                    self._close_pending_quantity_clarification(
+                        "replaced_by_clarification",
+                        trace,
+                    )
+                self.pending_quantity_clarification = (
+                    PendingQuantityClarification(
+                        question=text,
+                        measure_key=measure_key,
+                        candidates=tuple(sorted(candidate_entities)),
+                        created_turn=self.turn,
+                    )
+                )
+                trace.append(
+                    "quantity_clarification_opened:"
+                    f"turn={self.turn};measure={measure_key};"
+                    f"candidate_count={len(candidate_entities)}"
+                )
+            ordered_candidates = tuple(sorted(candidate_entities))
+            if len(ordered_candidates) > 1:
+                candidate_options = "; ".join(
+                    f"{index}. {alias}"
+                    for index, alias in enumerate(
+                        ordered_candidates,
+                        start=1,
+                    )
+                )
+                clarification_message = (
+                    "The omitted entity has multiple compatible quantity "
+                    f"bindings. Candidates in order: {candidate_options}. "
+                    "Choose one by name or number."
+                )
+            else:
+                clarification_message = (
+                    "The omitted entity has multiple compatible quantity "
+                    "bindings; name the intended entity."
+                )
+            return Response(
+                Outcome.NEED_INPUT,
+                clarification_message,
+                missing=("unambiguous entity",),
+                evidence=tuple(
+                    f"reference candidate: {alias}"
+                    for alias in ordered_candidates
+                ),
+            )
+
+        selected = candidates[0]
+        topic = self._quantity_topic
+        if topic is None or selected.aliases[0] != topic.entity:
+            trace.append("reference_unresolved:omitted_entity_outside_current_topic")
+            return Response(
+                Outcome.NEED_INPUT,
+                "The current topic does not bind this measure; name the entity.",
+                missing=("entity",),
+                evidence=("omitted-entity resolution: no current-topic binding",),
+            )
+
+        trace.append(
+            f"reference_bind:{selected.aliases[0]};source_turn={selected.turn};"
+            f"slot={selected.slot_id};implicit=true;topic=true"
+        )
+        return Response(
+            Outcome.ANSWERED,
+            f"{format(selected.value.normalize(), 'f')} {selected.unit}".strip(),
+            evidence=(
+                f"reference binding: {selected.aliases[0]}; "
+                f"source turn={selected.turn}; slot={selected.slot_id}; "
+                "current topic",
+                f"measure: {selected.measure_label or ''}",
+            ),
+        )
+
     def _process_quantitative_reference(
         self,
         text: str,
@@ -11310,6 +12404,15 @@ class ConversationSession:
 
         is_aggregate = _has_reference_aggregate_cue(text)
         if not matched_aliases:
+            if not is_aggregate:
+                omitted_entity_response = (
+                    self._process_omitted_entity_measure_reference(
+                        text,
+                        trace,
+                    )
+                )
+                if omitted_entity_response is not None:
+                    return omitted_entity_response
             if _is_implicit_quantitative_reference(text, known_measure_labels):
                 return self._process_implicit_quantitative_reference(
                     text,

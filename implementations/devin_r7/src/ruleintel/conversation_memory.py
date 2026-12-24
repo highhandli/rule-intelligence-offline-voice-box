@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from .core import Evidence, Response, ResponseStatus
+from .hypothesis_induction import extract_numeric_slots
 from .premise_truth import ComparisonSemanticsExtractor
 from .semantic_orientation import CompositionalPolarityResolver
 from .units import UnitConversionResolver
@@ -117,12 +118,19 @@ class ConversationQuantityMemory:
         facts = state.quantity_facts
         index = getattr(state, "_quantity_memory_index", None)
         if index is None or index.source_list_id != id(facts) or index.fact_count > len(facts):
-            index = _QuantityMemoryIndex(source_list_id=id(facts))
-            setattr(state, "_quantity_memory_index", index)
+            index = self._rebuild_index(state)
         while index.fact_count < len(facts):
             position = index.fact_count
             fact = facts[position]
             index.add(fact, position, self.variants(fact))
+        return index
+
+    def _rebuild_index(self, state: Any) -> _QuantityMemoryIndex:
+        facts = state.quantity_facts
+        index = _QuantityMemoryIndex(source_list_id=id(facts))
+        for position, fact in enumerate(facts):
+            index.add(fact, position, self.variants(fact))
+        setattr(state, "_quantity_memory_index", index)
         return index
 
     def index_audit(self, state: Any) -> dict[str, int]:
@@ -192,6 +200,57 @@ class ConversationQuantityMemory:
                 key = head
         return self.match_key(key)
 
+    def canonicalize_compact_measure_rows(self, state: Any, entity_key: str, measure_key: str) -> bool:
+        if not measure_key:
+            return False
+        compact_key = entity_key + measure_key
+        changed = False
+        for fact in state.quantity_facts:
+            if fact.measure_key or fact.entity_key != compact_key:
+                continue
+            fact.entity = entity_key
+            fact.entity_key = entity_key
+            fact.match_key = self.match_key(entity_key)
+            fact.measure_key = measure_key
+            changed = True
+        return changed
+
+    @staticmethod
+    def contextual_measure_split(state: Any, entity_key: str, measure_key: str, unit: str, resolver: UnitConversionResolver) -> tuple[str, str]:
+        if measure_key or len(entity_key) < 3:
+            return entity_key, measure_key
+        candidates = set()
+        for fact in state.quantity_facts:
+            if not fact.active or not fact.measure_key:
+                continue
+            if entity_key == fact.entity_key + fact.measure_key and resolver.compatible(fact.unit, unit):
+                candidates.add((fact.entity_key, fact.measure_key))
+        if len(candidates) != 1:
+            return entity_key, measure_key
+        return next(iter(candidates))
+
+    @staticmethod
+    def values_equal(first: int | float, second: int | float) -> bool:
+        return abs(float(first) - float(second)) <= 1e-9
+
+    @classmethod
+    def restatement_equivalence(cls, fact: QuantityMemoryFact, value: int | float, unit: str, resolver: UnitConversionResolver) -> dict[str, Any] | None:
+        if fact.unit == unit and cls.values_equal(fact.value, value):
+            return {"kind": "same_unit_equal_value"}
+        normalized = resolver.normalize(float(value), unit, fact.unit)
+        if normalized is None:
+            return None
+        normalized_value, step = normalized
+        if not cls.values_equal(fact.value, normalized_value):
+            return None
+        return {
+            "kind": "unit_conversion_equal_value",
+            "normalized_value": normalized_value,
+            "normalized_unit": fact.unit,
+            "conversion_source": step.source,
+            "conversion_rate": step.rate,
+        }
+
     @staticmethod
     def measure_key_near_mention(text: str, entity_key: str, position: int) -> str:
         """Recover measure evidence adjacent to a committed numeric mention.
@@ -236,6 +295,561 @@ class ConversationQuantityMemory:
             return False
         return not self.operation_or_question_present(text)
 
+    @staticmethod
+    def _fragment_compact(text: str) -> str:
+        return re.sub(r"[\s，。；;：:？?！!、]", "", text)
+
+    @staticmethod
+    def _parse_selection_ordinal(surface: str) -> int | None:
+        """Parse a small closed-class ordinal numeral (一..十 or ASCII digits)."""
+
+        if surface.isdigit():
+            value = int(surface)
+            return value if value > 0 else None
+        units = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+        if surface in units:
+            return units[surface]
+        if surface == "十":
+            return 10
+        if len(surface) == 2 and surface[0] == "十" and surface[1] in units:
+            return 10 + units[surface[1]]
+        if len(surface) == 2 and surface[1] == "十" and surface[0] in units:
+            return units[surface[0]] * 10
+        return None
+
+    @staticmethod
+    def _topic_measure_nuclei() -> tuple[str, ...]:
+        polarity = CompositionalPolarityResolver()
+        nuclei = set(polarity.scalar_positive_morphemes) | set(polarity.scalar_inverse_morphemes)
+        nuclei.update({"温", "速", "压", "存", "量", "数", "率", "值", "额", "价", "龄", "距", "湿", "密", "位"})
+        return tuple(sorted((item for item in nuclei if item), key=len, reverse=True))
+
+    @classmethod
+    def measure_like_surface(cls, surface: str) -> bool:
+        """Whether a bare nominal has productive measure-noun morphology.
+
+        This is a lexical semantic classifier, not a list of session entities or
+        session measures.  It is used only after the surrounding syntax has
+        already excluded an explicit possessor, and only inside an open quantity
+        topic.
+        """
+
+        return any(
+            len(surface) > len(nucleus) and surface.endswith(nucleus)
+            for nucleus in cls._topic_measure_nuclei()
+        )
+
+    @staticmethod
+    def bare_measure_query_key(text: str) -> str:
+        """Return the nominal head of a strictly entityless measure question."""
+
+        if re.search(r"\d", text):
+            return ""
+        compact = ConversationQuantityMemory._fragment_compact(text)
+        compact = re.sub(r"^(?:请问|请)", "", compact)
+        if "的" in compact or re.search(r"它们?|其(?:它)?|该物|此物|本物|这个|那个|该|此|前述|上述|前文|前面|先前|此前|刚才|刚刚", compact):
+            return ""
+        compact = re.sub(r"^(?:当前|现在|现今|目前)", "", compact)
+        letters = r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0002ebefA-Za-z]"
+        for suffix in sorted(("是多少", "为多少", "为何值", "报一下", "报个数", "报数", "多少", "几何", "几多", "何值"), key=len, reverse=True):
+            if not compact.endswith(suffix):
+                continue
+            head = compact[:-len(suffix)]
+            head = re.sub(r"(?:数值|量值|读数|值|数)$", "", head)
+            if 1 <= len(head) <= 12 and re.fullmatch(letters + r"+", head):
+                return head
+        return ""
+
+    def _current_topic_fact(self, state: Any) -> QuantityMemoryFact | None:
+        entity_key = getattr(state, "quantity_topic_entity_key", "")
+        measure_key = getattr(state, "quantity_topic_measure_key", "")
+        if not entity_key or not measure_key:
+            return None
+        candidates = [
+            fact for fact in self.active_facts(state)
+            if fact.entity_key == entity_key and fact.measure_key == measure_key
+        ]
+        if not candidates:
+            return None
+        return sorted(candidates, key=lambda fact: (fact.turn, fact.fact_id), reverse=True)[0]
+
+    @staticmethod
+    def _topic_rewrite_audit(kind: str, source_text: str, rewritten_text: str, state: Any, **extra: Any) -> dict[str, Any]:
+        return {
+            "kind": kind,
+            "source_text": source_text,
+            "rewritten_text": rewritten_text,
+            "topic_entity_key": getattr(state, "quantity_topic_entity_key", ""),
+            "topic_measure_key": getattr(state, "quantity_topic_measure_key", ""),
+            "topic_turn": getattr(state, "quantity_topic_turn", 0),
+            "topic_definition": "most_recent_explicit_entity_measure_commitment",
+            **extra,
+        }
+
+    @staticmethod
+    def negative_numeric_mention(text: str, position: int) -> bool:
+        """Whether the numeric mention is inside an immediately negated copula.
+
+        This is a scope test over the characters directly governing the number,
+        not a probe-sentence or entity list.  Clause-final correction language
+        does not negate the replacement when a clause boundary separates the
+        negative operator from the positive copula.
+        """
+
+        prefix = re.sub(r"\s+", "", text[:position])
+        return bool(
+            re.search(r"(?:不|非|未)(?:是|为|等于|有)?$", prefix)
+            or prefix.endswith(("没有", "并无"))
+        )
+
+    def pure_negation_without_commitment(self, text: str) -> bool:
+        """Whether every numeric mention is negated and none is a replacement."""
+
+        if not self.memory_fact_commitment(text):
+            return False
+        mentions = self.extractor.extract(text).numeric_mentions
+        return bool(mentions) and all(
+            self.negative_numeric_mention(text, mention.position)
+            for mention in mentions
+        )
+
+    def negative_replacement_correction(self, state: Any, text: str) -> tuple[str, dict[str, Any]] | None:
+        """Canonicalize a negative-plus-replacement quantity correction.
+
+        The structural evidence is a negative/correction operator in the prior
+        clause, a clause or adversative boundary, and a positive replacement
+        quantity after that boundary.  The target is explicit possessor syntax
+        when present; otherwise it is supplied by the open quantity topic.  No
+        entity or probe phrase is enumerated.
+        """
+
+        if self.quantity_request_present(text) or not re.search(r"\d", text):
+            return None
+        slots = extract_numeric_slots(text)
+        if not slots:
+            return None
+        replacement = slots[-1]
+        trailing = self._fragment_compact(text[replacement.position + len(replacement.surface):])
+        if trailing not in {"", "了"}:
+            return None
+        if self.negative_numeric_mention(text, replacement.position):
+            return None
+        prefix = text[:replacement.position]
+        compact_prefix = self._fragment_compact(prefix)
+        if not re.search(r"[不非错误]", compact_prefix):
+            return None
+        if not (re.search(r"[，,；;]", prefix) or re.search(r"而是|而应", compact_prefix)):
+            return None
+        if any(not self.negative_numeric_mention(text, slot.position) for slot in slots[:-1]):
+            return None
+
+        letters = r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0002ebefA-Za-z]"
+        explicit_rows = list(re.finditer(
+            rf"({letters}{{2,16}})的({letters}{{1,8}})",
+            text[:replacement.position],
+        ))
+        entity_key = ""
+        measure_key = ""
+        target_source = "current_topic"
+        if explicit_rows:
+            explicit = explicit_rows[-1]
+            entity_key = self.normalized_entity_key(explicit.group(1))
+            measure_key = self.clean_entity(explicit.group(2))
+            for _ in range(3):
+                stripped_measure = re.sub(r"(?:不是|不为|并非|不等于|不|非|是|为|有)$", "", measure_key)
+                if stripped_measure == measure_key:
+                    break
+                measure_key = stripped_measure
+            target_source = "explicit_possessor_correction_target"
+        else:
+            entity_key = getattr(state, "quantity_topic_entity_key", "")
+            first_negative = re.search(r"[不非错误]", text[:slots[0].position])
+            pre_negative = text[:slots[0].position][:first_negative.start()] if first_negative else ""
+            bare_measure = self._fragment_compact(pre_negative)
+            bare_measure = re.sub(r"(?:经测量为|测量为|测为|量得|取值|等于|记为|计|取|是|为|有)$", "", bare_measure)
+            current_measure = getattr(state, "quantity_topic_measure_key", "")
+            if bare_measure and "的" not in bare_measure and (
+                self.measure_like_surface(bare_measure)
+                or self.measure_keys_compatible(current_measure, bare_measure)
+            ):
+                measure_key = bare_measure
+                target_source = "bare_measure_correction_target"
+            else:
+                measure_key = current_measure
+        if not entity_key or not measure_key:
+            return None
+
+        resolver = UnitConversionResolver(text)
+        target_fact = next(
+            (
+                fact for fact in sorted(self.active_facts(state), key=lambda row: (row.turn, row.fact_id), reverse=True)
+                if fact.entity_key == entity_key
+                and self.measure_update_compatible(fact.measure_key, measure_key)
+                and resolver.compatible(fact.unit, replacement.unit)
+            ),
+            None,
+        )
+        if target_fact is None:
+            return None
+        canonical_measure = target_fact.measure_key or measure_key
+        rewritten = f"{entity_key}的{canonical_measure}是{replacement.surface}。"
+        return rewritten, {
+            "ellipsis_resolution": self._topic_rewrite_audit(
+                "negative_replacement_quantity_correction",
+                text,
+                rewritten,
+                state,
+                bound_fact_id=target_fact.fact_id,
+                correction_target_source=target_source,
+                replacement_value=replacement.value,
+                replacement_unit=replacement.unit,
+                policy="negative_clause_plus_positive_replacement_is_update_commitment",
+            )
+        }
+
+    CLARIFICATION_TIMEOUT_TURNS = 12
+
+    def expire_quantity_clarification_if_due(self, state: Any) -> dict[str, Any] | None:
+        """Close a live clarification whose turn clock has run out.
+
+        The clock counts session turns only: every turn after establishment
+        advances it regardless of the turn's content, and no response activity
+        resets or pauses it.  Expiry is crisp: the pending is alive while
+        elapsed < W and dies at elapsed >= W, where elapsed is the difference
+        between the current turn and the establishment turn.
+        """
+
+        pending = self.active_quantity_clarification(state)
+        if pending is None:
+            return None
+        elapsed = getattr(state, "turn", 0) - int(pending.get("established_turn") or 0)
+        if elapsed >= self.CLARIFICATION_TIMEOUT_TURNS:
+            return self.close_quantity_clarification(state, "expired_by_timeout")
+        return None
+
+    @staticmethod
+    def active_quantity_clarification(state: Any) -> dict[str, Any] | None:
+        pending = getattr(state, "quantity_clarification", None)
+        if isinstance(pending, dict) and pending.get("active"):
+            return pending
+        return None
+
+    @staticmethod
+    def close_quantity_clarification(state: Any, closure: str) -> dict[str, Any] | None:
+        pending = ConversationQuantityMemory.active_quantity_clarification(state)
+        if pending is None:
+            return None
+        pending["active"] = False
+        pending["closure"] = closure
+        pending["closed_turn"] = getattr(state, "turn", 0)
+        return pending
+
+    def establish_quantity_clarification(
+        self,
+        state: Any,
+        original_query: str,
+        measure_key: str,
+        candidates: list[QuantityMemoryFact],
+    ) -> dict[str, Any]:
+        """Create a first-class clarification object for an ambiguous measure query."""
+
+        prior = self.close_quantity_clarification(state, "replaced_by_new_clarification")
+        by_entity: dict[str, QuantityMemoryFact] = {}
+        for fact in sorted(candidates, key=lambda row: (row.turn, row.fact_id)):
+            by_entity.setdefault(fact.entity_key, fact)
+        rows = [
+            {
+                "entity_key": fact.entity_key,
+                "fact_id": fact.fact_id,
+                "value": fact.value,
+                "unit": fact.unit,
+                "source_turn": fact.turn,
+            }
+            for fact in by_entity.values()
+        ]
+        pending = {
+            "kind": "entityless_measure_query_clarification",
+            "original_query": original_query,
+            "measure_key": measure_key,
+            "candidates": rows,
+            "established_turn": getattr(state, "turn", 0),
+            "active": True,
+            "closure": "",
+            "closed_turn": 0,
+            "expiry_policy": f"expires_after_{self.CLARIFICATION_TIMEOUT_TURNS}_session_turns_from_establishment",
+            "timeout_window_turns": self.CLARIFICATION_TIMEOUT_TURNS,
+        }
+        if prior is not None:
+            pending["replaced_clarification"] = {
+                "original_query": prior.get("original_query"),
+                "established_turn": prior.get("established_turn"),
+                "closure": prior.get("closure"),
+            }
+        state.quantity_clarification = pending
+        return pending
+
+    def clarification_response_rewrite(self, state: Any, text: str) -> tuple[str, dict[str, Any]]:
+        """Interpret a fragment as a response to the live quantity clarification.
+
+        Candidate membership is structural evidence: the response must mention
+        exactly one stored candidate, contain no independent quantity demand or
+        numeric commitment, and have the terminal candidate-ellipsis shape of a
+        selection.  Explicit full queries can also close the pending object when
+        they target one candidate and the same measure; unrelated read-only
+        queries are returned unchanged and do not close it.
+        """
+
+        pending = self.active_quantity_clarification(state)
+        if pending is None:
+            return self.expired_clarification_selection_audit(state, text)
+        candidates = list(pending.get("candidates") or [])
+        if not candidates:
+            return text, {}
+
+        compact_input = self._fragment_compact(text)
+        ordinal_match = re.fullmatch(r"第([一二三四五六七八九十\d]{1,3})[个位名]?(?:的)?", compact_input)
+        if ordinal_match:
+            ordinal = self._parse_selection_ordinal(ordinal_match.group(1))
+            pending_measure = str(pending.get("measure_key") or "")
+            if ordinal is not None and 1 <= ordinal <= len(candidates):
+                selected = candidates[ordinal - 1]
+                entity_key = selected["entity_key"]
+                rewritten = f"{entity_key}的{pending_measure}是多少？"
+                return rewritten, {
+                    "quantity_clarification_response": {
+                        "kind": "ordinal_selection",
+                        "source_text": text,
+                        "rewritten_text": rewritten,
+                        "ordinal": ordinal,
+                        "selected_entity_key": entity_key,
+                        "selected_fact_id": selected.get("fact_id"),
+                        "clarification_established_turn": pending.get("established_turn"),
+                        "structural_evidence": "bare_ordinal_fragment_indexes_presented_candidate_order",
+                    }
+                }
+            return text, {
+                "quantity_clarification_response": {
+                    "kind": "ordinal_selection_out_of_range",
+                    "source_text": text,
+                    "ordinal": ordinal,
+                    "candidate_count": len(candidates),
+                    "clarification_established_turn": pending.get("established_turn"),
+                    "policy": "out_of_range_ordinal_is_explicit_failure_not_a_guess",
+                }
+            }
+
+        mentioned = [row for row in candidates if row.get("entity_key") and row["entity_key"] in text]
+        if len(mentioned) != 1:
+            return text, {}
+        selected = mentioned[0]
+        entity_key = selected["entity_key"]
+        pending_measure = str(pending.get("measure_key") or "")
+
+        if re.search(r"\d", text):
+            return text, {}
+        if self.quantity_request_present(text):
+            measure_match = re.search(re.escape(entity_key) + r"的([^是为有多了少？?\s，。；;]{1,12})", text)
+            explicit_measure = measure_match.group(1) if measure_match else ""
+            if explicit_measure and self.measure_keys_compatible(pending_measure, explicit_measure):
+                return text, {
+                    "quantity_clarification_response": {
+                        "kind": "explicit_target_query",
+                        "selected_entity_key": entity_key,
+                        "selected_fact_id": selected.get("fact_id"),
+                        "clarification_established_turn": pending.get("established_turn"),
+                    }
+                }
+            return text, {}
+
+        compact = self._fragment_compact(text)
+        if compact == entity_key or compact.endswith(entity_key) or compact.endswith(entity_key + "的"):
+            rewritten = f"{entity_key}的{pending_measure}是多少？"
+            selection_kind = "candidate_selection" if compact in {entity_key, entity_key + "的"} else "candidate_retargeting"
+            return rewritten, {
+                "quantity_clarification_response": {
+                    "kind": selection_kind,
+                    "source_text": text,
+                    "rewritten_text": rewritten,
+                    "selected_entity_key": entity_key,
+                    "selected_fact_id": selected.get("fact_id"),
+                    "clarification_established_turn": pending.get("established_turn"),
+                    "structural_evidence": "unique_stored_candidate_plus_terminal_candidate_ellipsis_without_independent_quantity_structure",
+                }
+            }
+        return text, {}
+
+    def expired_clarification_selection_audit(self, state: Any, text: str) -> tuple[str, dict[str, Any]]:
+        """Detect a selection-shaped input arriving after clarification expiry.
+
+        The input is never rewritten and never bound.  When it structurally
+        matches a response to the most recent timeout-expired clarification
+        (unique candidate mention with terminal-ellipsis shape, or a bare
+        ordinal, with no digits or independent quantity demand), an audit
+        marker is returned so the session layer can issue an explicit
+        informative refusal instead of silent unrelated-input processing.
+        """
+
+        pending = getattr(state, "quantity_clarification", None)
+        if not isinstance(pending, dict) or pending.get("active") or pending.get("closure") != "expired_by_timeout":
+            return text, {}
+        candidates = list(pending.get("candidates") or [])
+        if not candidates or re.search(r"\d", text) or self.quantity_request_present(text):
+            return text, {}
+        compact = self._fragment_compact(text)
+        ordinal_match = re.fullmatch(r"第([一二三四五六七八九十]+)[个位名]?(?:的)?", compact)
+        mentioned = [row for row in candidates if row.get("entity_key") and row["entity_key"] in text]
+        selection_shape = ordinal_match is not None or (
+            len(mentioned) == 1
+            and (compact.endswith(mentioned[0]["entity_key"]) or compact.endswith(mentioned[0]["entity_key"] + "的"))
+        )
+        if not selection_shape:
+            return text, {}
+        return text, {
+            "quantity_clarification_response": {
+                "kind": "selection_after_expiry",
+                "source_text": text,
+                "clarification_established_turn": pending.get("established_turn"),
+                "clarification_closed_turn": pending.get("closed_turn"),
+                "timeout_window_turns": pending.get("timeout_window_turns"),
+                "policy": "late_answer_after_expiry_is_explicit_failure_never_a_binding",
+            }
+        }
+
+    def expand_topic_ellipsis(self, state: Any, text: str) -> tuple[str, dict[str, Any]]:
+        """Resolve strict entity/measure ellipsis against the open quantity topic.
+
+        The rewrite is discourse-structure resolution, not a guess from a lexical
+        entity table.  Zero-anaphoric updates require an explicit update operator;
+        entityless declarations require measure-noun morphology; entityless
+        measure questions must match committed compatible measure evidence.  Full
+        possessor syntax is never rewritten here.
+        """
+
+        entity_key = getattr(state, "quantity_topic_entity_key", "")
+        measure_key = getattr(state, "quantity_topic_measure_key", "")
+        if not entity_key or not measure_key:
+            return text, {}
+
+        correction = self.negative_replacement_correction(state, text)
+        if correction is not None:
+            return correction
+
+        mentions = self.extractor.extract(text).numeric_mentions
+        slots = extract_numeric_slots(text)
+        trailing_ok = False
+        if len(mentions) == 1 and len(slots) == 1:
+            slot = slots[0]
+            trailing = self._fragment_compact(text[slot.position + len(slot.surface):])
+            trailing_ok = trailing in {"", "了"}
+        if len(mentions) == 1 and len(slots) == 1 and trailing_ok and not self.quantity_request_present(text):
+            mention = mentions[0]
+            slot = slots[0]
+            head = self._fragment_compact(text[:slot.position])
+            update_operators = ("改为", "改成", "更新为", "修正为", "变为", "变成", "调成", "调到", "调为", "取为", "记为")
+            if head in update_operators:
+                topic_fact = self._current_topic_fact(state)
+                if topic_fact is not None and UnitConversionResolver(text).compatible(topic_fact.unit, mention.unit):
+                    rewritten = f"{topic_fact.entity_key}的{topic_fact.measure_key}是{slot.surface}。"
+                    return rewritten, {
+                        "ellipsis_resolution": self._topic_rewrite_audit(
+                            "zero_anaphoric_quantity_update",
+                            text,
+                            rewritten,
+                            state,
+                            bound_fact_id=topic_fact.fact_id,
+                        )
+                    }
+
+            copula = re.search(r"(?:经测量为|测量为|测为|量得|取值|等于|记为|计|取|是|为|有)$", head)
+            if copula:
+                bare_measure = head[:copula.start()]
+                if (
+                    bare_measure
+                    and "的" not in bare_measure
+                    and self.normalized_entity_key(mention.entity) == self.normalized_entity_key(bare_measure)
+                    and self.measure_like_surface(bare_measure)
+                ):
+                    compact_entity_measure_surfaces = {
+                        fact.entity_key + fact.measure_key
+                        for fact in self.active_facts(state)
+                        if fact.measure_key
+                    }
+                    explicit_entity_surfaces = {fact.entity_key for fact in self.active_facts(state)}
+                    measure_key_norm = self.normalized_entity_key(bare_measure)
+                    compact_measure_suffix_collision = any(
+                        fact.measure_key
+                        and len(bare_measure) > len(fact.measure_key)
+                        and bare_measure.endswith(fact.measure_key)
+                        for fact in self.active_facts(state)
+                    )
+                    if (
+                        measure_key_norm not in explicit_entity_surfaces
+                        and measure_key_norm not in compact_entity_measure_surfaces
+                        and not compact_measure_suffix_collision
+                    ):
+                        rewritten = f"{entity_key}的{bare_measure}是{slot.surface}。"
+                        return rewritten, {
+                            "ellipsis_resolution": self._topic_rewrite_audit(
+                                "entityless_measure_declaration",
+                                text,
+                                rewritten,
+                                state,
+                                supplied_entity_key=entity_key,
+                                explicit_measure_key=bare_measure,
+                            )
+                        }
+
+        if not re.search(r"\d", text) and self.quantity_request_present(text):
+            bare_measure = self.bare_measure_query_key(text)
+            if bare_measure:
+                candidates = [
+                    fact for fact in self.active_facts(state)
+                    if fact.measure_key and self.measure_keys_compatible(fact.measure_key, bare_measure)
+                ]
+                entity_keys = {fact.entity_key for fact in candidates}
+                if len(entity_keys) == 1:
+                    candidates = sorted(candidates, key=lambda fact: (fact.turn, fact.fact_id), reverse=True)
+                    fact = candidates[0]
+                    body = re.sub(r"^(?:请问|请)", "", self._fragment_compact(text))
+                    rewritten = f"{fact.entity_key}的{body}？"
+                    return rewritten, {
+                        "ellipsis_resolution": self._topic_rewrite_audit(
+                            "entityless_measure_query",
+                            text,
+                            rewritten,
+                            state,
+                            bound_fact_id=fact.fact_id,
+                            explicit_measure_key=bare_measure,
+                        )
+                    }
+                if len(entity_keys) > 1:
+                    pending = self.establish_quantity_clarification(state, text, bare_measure, candidates)
+                    return text, {
+                        "ellipsis_resolution": self._topic_rewrite_audit(
+                            "entityless_measure_query_ambiguous",
+                            text,
+                            text,
+                            state,
+                            explicit_measure_key=bare_measure,
+                            candidate_entities=sorted(entity_keys),
+                            clarification_candidates=[
+                                {
+                                    "ordinal": position + 1,
+                                    "entity_key": row["entity_key"],
+                                    "value": row["value"],
+                                    "unit": row["unit"],
+                                    "source_turn": row["source_turn"],
+                                }
+                                for position, row in enumerate(pending.get("candidates") or [])
+                            ],
+                            candidate_order_policy="presentation_order_is_pending_candidate_order_chronological_by_source_turn",
+                            policy="no_guessing_between_equal_candidates",
+                            clarification_established=True,
+                            clarification_turn=pending.get("established_turn"),
+                        )
+                    }
+        return text, {}
+
     def observe(self, state: Any, text: str) -> list[QuantityMemoryFact]:
         """Remember explicit numeric mentions from the current input.
 
@@ -249,21 +863,45 @@ class ConversationQuantityMemory:
         mentions = self.extractor.extract(text).numeric_mentions
         memory_index = self._index(state)
         created: list[QuantityMemoryFact] = []
+        commitment_observed = False
+        pending_relevant_commitment = False
+        live_pending = self.active_quantity_clarification(state)
+        pending_measure = str(live_pending.get("measure_key") or "") if live_pending else ""
+        resolver = UnitConversionResolver(text)
         for index, mention in enumerate(mentions):
+            if self.negative_numeric_mention(text, mention.position):
+                continue
             entity_key = self.normalized_entity_key(mention.entity)
             if len(entity_key) < 2:
                 continue
             mention_measure_key = mention.measure_key or self.measure_key_near_mention(text, entity_key, mention.position)
+            if self.canonicalize_compact_measure_rows(state, entity_key, mention_measure_key):
+                memory_index = self._rebuild_index(state)
+            entity_key, mention_measure_key = self.contextual_measure_split(state, entity_key, mention_measure_key, mention.unit, resolver)
+            mention_pending_relevant = bool(
+                pending_measure
+                and mention_measure_key
+                and self.measure_keys_compatible(pending_measure, mention_measure_key)
+            )
+            if entity_key and mention_measure_key:
+                state.quantity_topic_entity_key = entity_key
+                state.quantity_topic_measure_key = mention_measure_key
+                state.quantity_topic_turn = state.turn
             entity_rows = memory_index.entity_rows.get(entity_key, [])
             memory_index.entity_row_visits += len(entity_rows)
-            duplicate = next(
-                (
-                    fact for _position, fact in entity_rows
-                    if fact.value == mention.value and fact.unit == mention.unit and self.measure_update_compatible(fact.measure_key, mention_measure_key)
-                ),
-                None,
-            )
+            duplicate = None
+            duplicate_equivalence = None
+            for _position, fact in entity_rows:
+                if not fact.active or not self.measure_update_compatible(fact.measure_key, mention_measure_key):
+                    continue
+                equivalence = self.restatement_equivalence(fact, mention.value, mention.unit, resolver)
+                if equivalence is not None:
+                    duplicate = fact
+                    duplicate_equivalence = equivalence
+                    break
             if duplicate is not None:
+                commitment_observed = True
+                pending_relevant_commitment = pending_relevant_commitment or mention_pending_relevant
                 duplicate_observations = getattr(state, "quantity_duplicate_observations", None)
                 if duplicate_observations is not None:
                     duplicate_observations.append({
@@ -273,10 +911,10 @@ class ConversationQuantityMemory:
                         "unit": mention.unit,
                         "first_turn": duplicate.turn,
                         "repeated_turn": state.turn,
-                        "policy": "exact_restatement_is_identity_not_a_new_temporal_observation",
+                        "policy": "exact_restatement_is_identity_not_a_new_temporal_observation" if duplicate_equivalence.get("kind") == "same_unit_equal_value" else "semantic_restatement_is_identity_not_a_new_temporal_observation",
+                        "equivalence": duplicate_equivalence,
                     })
                 continue
-            resolver = UnitConversionResolver(text)
             mention_dimension = resolver.dimension(mention.unit)
             memory_index.entity_row_visits += len(entity_rows)
             prior = next(
@@ -320,6 +958,10 @@ class ConversationQuantityMemory:
             state.quantity_facts.append(fact)
             memory_index.add(fact, len(state.quantity_facts) - 1, self.variants(fact))
             created.append(fact)
+            commitment_observed = True
+            pending_relevant_commitment = pending_relevant_commitment or mention_pending_relevant
+        if commitment_observed and pending_relevant_commitment:
+            self.close_quantity_clarification(state, "replaced_by_new_quantity_commitment")
         return created
 
     @staticmethod
@@ -990,7 +1632,13 @@ class ConversationQuantityMemory:
         proximal_detected = bool(re.search(r"它们?|其(?:它)?|该物|此物|本物|这个|那个|该|此(?!前)|刚才|刚刚", compact))
         active = sorted(self.active_facts(state, prior_only=True), key=lambda fact: (fact.turn, fact.fact_id))
         bare_detected = False
-        if not strong_detected:
+        bare_measure_key = self.bare_measure_query_key(text)
+        if not strong_detected and bare_measure_key and active:
+            exact_memory_measure = any(fact.measure_key == bare_measure_key for fact in active)
+            copular_memory_form = bool(re.search(r"(?:是多少|为多少|为何值)\s*[？?]?$", text))
+            if exact_memory_measure or copular_memory_form:
+                bare_detected = True
+        if not strong_detected and not bare_detected:
             for fact in active:
                 measure_key = fact.measure_key or ""
                 if not measure_key:
@@ -1009,7 +1657,10 @@ class ConversationQuantityMemory:
         if not active:
             return [], "", detected
         requested = self.requested_measure_keys(text)
-        if requested:
+        bare_measure_key = self.bare_measure_query_key(text)
+        if bare_measure_key:
+            active = [fact for fact in active if fact.measure_key and self.measure_keys_compatible(fact.measure_key, bare_measure_key)]
+        elif requested:
             active = [fact for fact in active if self.fact_measure_requested(fact, text)]
         if not active:
             return [], "", detected
@@ -1134,9 +1785,23 @@ class ConversationQuantityMemory:
         if self_contained_quantity_operation:
             return text, {}, None
         if singular_error and not selected:
+            response_text = "前文隐式引用无法唯一绑定，请重新点名实体或补充量值"
+            live_pending = self.active_quantity_clarification(state)
+            if live_pending is not None and singular_error == "singular_reference_ambiguous_between_memory_entities":
+                rows = list(live_pending.get("candidates") or [])
+                if rows:
+                    enumerated = "；".join(
+                        f"{position + 1}号：{row['entity_key']}（{live_pending.get('measure_key')}{row['value']}{row['unit']}，第{row['source_turn']}轮）"
+                        for position, row in enumerate(rows)
+                    )
+                    response_text = (
+                        f"前文隐式引用无法唯一绑定。请选择所问实体：{enumerated}。"
+                        f"可回答\"第N个\"、\"某实体的\"或\"是某实体的\"完成选择，或回答\"算了\"取消；"
+                        f"该澄清在建立后{self.CLARIFICATION_TIMEOUT_TURNS}个会话轮次内有效"
+                    )
             response = Response(
                 ResponseStatus.NEED_INPUT,
-                text="前文隐式引用无法唯一绑定，请重新点名实体或补充量值",
+                text=response_text,
                 missing=["可唯一解析的前文实体/量值"],
                 domain="conversation_memory",
                 reason=singular_error,

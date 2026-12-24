@@ -12,7 +12,7 @@ python examples\basic_usage.py
 Expected properties:
 
 - `compileall` exits with status 0;
-- unittest discovery completes without failures (195 tests in the export smoke run);
+- unittest discovery completes without failures (252 tests in the r35-season export smoke run);
 - the example prints deterministic outcomes for a registration/query sequence and a comparison query;
 - no private corpus file is required.
 

@@ -390,6 +390,10 @@ class RuleIntelligenceSystem:
             return self._handle_explicit_rebuttal(text)
         prepared = self.conversation.prepare(self.session, text)
         if prepared.control_response is not None:
+            if prepared.context.get("ellipsis_resolution"):
+                prepared.control_response.payload["ellipsis_resolution"] = prepared.context["ellipsis_resolution"]
+            if prepared.context.get("quantity_clarification_response"):
+                prepared.control_response.payload["quantity_clarification_response"] = prepared.context["quantity_clarification_response"]
             return prepared.control_response
 
         confirmation_response = self._handle_confirmation_if_needed(prepared.context)
@@ -484,6 +488,10 @@ class RuleIntelligenceSystem:
                 "answer": response.render(),
                 "rule_id": response.evidence.rule_id or "",
             }
+        if prepared.context.get("ellipsis_resolution"):
+            response.payload["ellipsis_resolution"] = prepared.context["ellipsis_resolution"]
+        if prepared.context.get("quantity_clarification_response"):
+            response.payload["quantity_clarification_response"] = prepared.context["quantity_clarification_response"]
         if prepared.context.get("quantity_reference_resolution"):
             response.payload["reference_resolution_chain"] = prepared.context["quantity_reference_resolution"]
             response.payload["preprocessing"] = "reference_resolution"

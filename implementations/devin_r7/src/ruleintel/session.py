@@ -35,6 +35,7 @@ class PendingIssue:
     result: Any = None
     target_slot: str | None = None
     relation_id: str | None = None
+    established_turn: int = 0
 
     def receipt_identity(self) -> str:
         return f"{self.domain}:{'/'.join(self.missing_slots) or 'complete'}"
@@ -69,6 +70,10 @@ class SessionState:
     quantity_facts: list[QuantityMemoryFact] = field(default_factory=list)
     quantity_conflicts: list[dict[str, Any]] = field(default_factory=list)
     quantity_duplicate_observations: list[dict[str, Any]] = field(default_factory=list)
+    quantity_topic_entity_key: str = ""
+    quantity_topic_measure_key: str = ""
+    quantity_topic_turn: int = 0
+    quantity_clarification: dict[str, Any] | None = None
 
 
 class ConversationEngine:
@@ -84,6 +89,21 @@ class ConversationEngine:
     @staticmethod
     def is_ack_noise(text: str) -> bool:
         return text.strip() in {"嗯", "哦", "啊", "呃", "额", "是", "好"}
+
+    @staticmethod
+    def is_bare_cancellation_intent(text: str) -> bool:
+        """A cancellation predicate constituting the entire utterance.
+
+        The structural test is bareness: no object, quantity, entity reference,
+        or question/operation scaffold may be present.  Closed cancellation
+        predicates are compositional control verbs, while punctuation and
+        change-of-state/modal particles are stripped before the bareness test.
+        """
+
+        if re.search(r"\d", text) or "多少" in text or "?" in text or "？" in text:
+            return False
+        compact = re.sub(r"[\s，。；;：:？?！!、]", "", text.strip())
+        return bool(re.fullmatch(r"(?:取消|作罢|放弃|算了)(?:吧|了){0,2}", compact))
 
     @staticmethod
     def has_composite_intent(text: str) -> bool:
@@ -194,13 +214,40 @@ class ConversationEngine:
                 return PreparedInput(text, context={"confirm_pending": True}, topic_action="confirm")
             return PreparedInput(text, control_response=Response(ResponseStatus.NO_EVIDENCE, text="应答词不构成业务输入"))
 
-        if text in {"算了", "取消"}:
-            if state.pending is not None and state.pending.active:
-                pending = state.pending
+        if self.is_bare_cancellation_intent(text):
+            quantity_pending = self.quantity_memory.active_quantity_clarification(state)
+            legacy_pending = state.pending if state.pending is not None and state.pending.active else None
+            legacy_is_newer = (
+                legacy_pending is not None
+                and (
+                    quantity_pending is None
+                    or legacy_pending.established_turn >= int(quantity_pending.get("established_turn") or 0)
+                )
+            )
+            if legacy_is_newer:
+                pending = legacy_pending
                 pending.active = False
                 state.pending = None
                 receipt = Receipt("取消挂起", pending.receipt_identity(), "session", old_value="open", new_value="cancelled")
                 return PreparedInput(text, control_response=Response(ResponseStatus.ANSWERED, text=receipt.render()), topic_action="cancel")
+            if quantity_pending is not None:
+                self.quantity_memory.close_quantity_clarification(state, "cancelled_by_user")
+                receipt = Receipt(
+                    "取消数量澄清",
+                    f"conversation_memory:{quantity_pending.get('measure_key')}",
+                    "session",
+                    old_value="open",
+                    new_value="cancelled",
+                )
+                return PreparedInput(
+                    text,
+                    control_response=Response(
+                        ResponseStatus.ANSWERED,
+                        text=receipt.render(),
+                        payload={"quantity_clarification_closure": dict(quantity_pending)},
+                    ),
+                    topic_action="cancel",
+                )
             return PreparedInput(
                 text,
                 control_response=Response(ResponseStatus.ANSWERED, text="无场域挂起可取消；长期偏好与约定未受影响"),
@@ -212,6 +259,44 @@ class ConversationEngine:
             text = stripped
             if prefix == "先查别的" or "行" in prefix:
                 footnotes.append(f"前半句『{prefix}』未作确认处理。")
+
+        expired = self.quantity_memory.expire_quantity_clarification_if_due(state)
+        if expired is not None:
+            context["quantity_clarification_expiry"] = {
+                "closure": expired.get("closure"),
+                "established_turn": expired.get("established_turn"),
+                "closed_turn": expired.get("closed_turn"),
+                "timeout_window_turns": expired.get("timeout_window_turns"),
+            }
+
+        text, clarification_context = self.quantity_memory.clarification_response_rewrite(state, text)
+        context.update(clarification_context)
+
+        if context.get("quantity_clarification_response", {}).get("kind") == "selection_after_expiry":
+            return PreparedInput(
+                text,
+                context,
+                footnotes,
+                control_response=Response(
+                    ResponseStatus.NEED_INPUT,
+                    text="此前的澄清请求已超过存活窗口并关闭；迟到应答不再绑定任何候选，请重新提问",
+                    reason="clarification_expired_late_selection_no_binding",
+                    payload={"fabricated_value": False},
+                ),
+            )
+
+        if self.quantity_memory.pure_negation_without_commitment(text):
+            return PreparedInput(
+                text,
+                context,
+                footnotes,
+                control_response=Response(
+                    ResponseStatus.NO_EVIDENCE,
+                    text="纯否定不构成数值承诺；未写入或改写会话数量事实",
+                    reason="pure_negation_not_a_quantity_commitment",
+                    payload={"quantity_negation_policy": "pure_negation_is_not_accepted_as_revocation_without_replacement"},
+                ),
+            )
 
         # Revision applies only inside the live topic.  It may not reach across
         # a topic boundary and rewrite a finished slot.
@@ -245,10 +330,25 @@ class ConversationEngine:
                 topic_action="revise",
             )
 
+        text, ellipsis_context = self.quantity_memory.expand_topic_ellipsis(state, text)
+        context.update(ellipsis_context)
         self.quantity_memory.observe(state, text)
         text, memory_context, memory_response = self.quantity_memory.resolve(state, text)
         context.update(memory_context)
         if memory_response is not None:
+            selection_kinds = {"candidate_selection", "candidate_retargeting", "ordinal_selection", "explicit_target_query"}
+            if (
+                context.get("quantity_clarification_response", {}).get("kind") in selection_kinds
+                and memory_response.status is ResponseStatus.ANSWERED
+            ):
+                closed = self.quantity_memory.close_quantity_clarification(state, "answered_by_candidate_selection")
+                if closed is not None:
+                    memory_response.payload["quantity_clarification_closure"] = {
+                        "closure": closed.get("closure"),
+                        "established_turn": closed.get("established_turn"),
+                        "closed_turn": closed.get("closed_turn"),
+                        "selected_entity_key": context["quantity_clarification_response"].get("selected_entity_key"),
+                    }
             return PreparedInput(text, context, footnotes, control_response=memory_response)
 
         if not memory_context.get("quantity_reference_resolution"):
@@ -306,6 +406,7 @@ class ConversationEngine:
                     tried=list(response.trace),
                     target_slot=response.payload.get("target_slot") or response.payload.get("solved_slot"),
                     relation_id=response.payload.get("relation_id"),
+                    established_turn=state.turn,
                 )
             elif response.status is ResponseStatus.ANSWERED:
                 if state.pending and state.pending.domain == "physics":
@@ -346,4 +447,5 @@ class ConversationEngine:
                     bindings=bindings,
                     missing_slots=list(response.payload.get("missing_slots", [])),
                     tried=list(response.trace),
+                    established_turn=state.turn,
                 )

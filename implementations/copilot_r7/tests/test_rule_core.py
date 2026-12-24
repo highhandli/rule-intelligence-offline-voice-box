@@ -3160,6 +3160,170 @@ class R19HardeningTests(unittest.TestCase):
             any("kinematics" in item or "physics" in item for item in incompatible.last_trace)
         )
 
+    def test_compact_difference_requires_matching_measures_and_excludes_trends(self):
+        compatible = ConversationSession()
+        response = compatible.process(
+            "甲梁长度8米，乙梁长度300厘米，一问两者之差是多少？"
+        )
+        self.assertEqual(response.outcome, Outcome.ANSWERED)
+        self.assertEqual(response.message, "差值=5 米")
+        self.assertEqual(compatible.last_semantic_route.species.value, "difference")
+        self.assertIn("comparison_difference_answer", compatible.last_trace)
+
+        rejected_inputs = (
+            "甲梁长度8米，甲梁宽度3米，两者之差是多少？",
+            "甲梁长度8米，甲梁质量3千克，两者差距有多大？",
+            "库存初始值20件，先下滑5件，两者之差是多少？",
+        )
+        for text in rejected_inputs:
+            with self.subTest(text=text):
+                session = ConversationSession()
+                response = session.process(text)
+                self.assertNotEqual(response.outcome, Outcome.ANSWERED)
+                self.assertIsNone(re.search(r"\d", response.message))
+                self.assertNotIn(
+                    "comparison_difference_answer",
+                    session.last_trace,
+                )
+                self.assertNotIn("semantic_sum_answer", session.last_trace)
+
+    def test_difference_assertion_owns_route_and_does_not_fall_through_to_seed(self):
+        from dataclasses import replace
+
+        examples = (
+            (
+                "甲的电离浓度8ppm，乙的电离浓度3ppm，两者差值是多少？",
+                "差值=5 ppm",
+            ),
+            (
+                "甲的长度12米，乙的长度5米，二者间隔多远？",
+                "差值=7 米",
+            ),
+            (
+                "龘 12米，䶮 5米，差别几何？",
+                "差值=7 米",
+            ),
+        )
+        for text, expected in examples:
+            with self.subTest(text=text):
+                parsed = InputSemanticParser().parse(text)
+                self.assertEqual(len(parsed.slots), 2)
+                difference = next(
+                    assertion
+                    for assertion in parsed.semantics.assertions
+                    if isinstance(assertion, QuantityDifferenceAssertion)
+                )
+                semantics = replace(
+                    parsed.semantics,
+                    difference_requested=False,
+                )
+                session = ConversationSession()
+                response = session.process(text, semantics=semantics)
+                self.assertEqual(response.outcome, Outcome.ANSWERED)
+                self.assertEqual(response.message, expected)
+                self.assertEqual(
+                    session.last_semantic_route.species.value,
+                    "difference",
+                )
+                self.assertIn("comparison_difference_answer", session.last_trace)
+                self.assertNotIn("semantic_difference_evaluation_fallthrough", session.last_trace)
+                self.assertFalse(
+                    any(
+                        item.startswith("seed_rule_dispatch")
+                        for item in session.last_trace
+                    )
+                )
+
+        incomplete = ConversationSession()
+        missing = incomplete.process("甲的长度12米，求差值是多少？")
+        self.assertEqual(missing.outcome, Outcome.NEED_INPUT)
+        self.assertEqual(missing.missing, ("operands",))
+
+        incompatible = ConversationSession()
+        rejected = incompatible.process(
+            "甲的温度12摄氏度，乙的质量5千克，两者差值是多少？"
+        )
+        self.assertIn(
+            rejected.outcome,
+            {Outcome.NEED_INPUT, Outcome.NO_EVIDENCE},
+        )
+        self.assertIsNone(re.search(r"\d", rejected.message))
+        self.assertNotIn("comparison_difference_answer", incompatible.last_trace)
+
+    def test_generalized_terminal_and_endpoint_net_queries_bind_change_sequences(self):
+        final_examples = (
+            (
+                "货物初始值20件，先下滑5件，继而攀升2件，末了库存是多少？",
+                "最终值=17 件",
+            ),
+            (
+                "货物初始值20件，先下滑5件，继而攀升2件，到终点取值为何？",
+                "最终值=17 件",
+            ),
+        )
+        for text, expected in final_examples:
+            with self.subTest(text=text):
+                session = ConversationSession()
+                response = session.process(text)
+                self.assertEqual(response.outcome, Outcome.ANSWERED)
+                self.assertEqual(response.message, expected)
+                self.assertEqual(
+                    session.last_semantic_route.species.value,
+                    "change_net",
+                )
+                self.assertIn("change_sequence_answer", session.last_trace)
+                self.assertIn(
+                    "change aggregate semantics: baseline_plus_signed_deltas",
+                    session.last_semantic_diagnostics,
+                )
+
+        for text, expected in (
+            (
+                "货物初始值20件，先下滑5件，继而攀升2件，最终与起点相差多少？",
+                "净变化=-3 件",
+            ),
+            (
+                "货物初始值20件，先攀升5件，继而下滑2件，终值较初值变化多少？",
+                "净变化=+3 件",
+            ),
+        ):
+            with self.subTest(text=text):
+                session = ConversationSession()
+                response = session.process(text)
+                self.assertEqual(response.outcome, Outcome.ANSWERED)
+                self.assertEqual(response.message, expected)
+                self.assertEqual(
+                    session.last_semantic_route.species.value,
+                    "change_net",
+                )
+                self.assertIn("change_sequence_answer", session.last_trace)
+                self.assertIn(
+                    "change aggregate semantics: signed_delta_sum",
+                    session.last_semantic_diagnostics,
+                )
+
+        single_direction = ConversationSession()
+        response = single_direction.process(
+            "货物初始值20件，先攀升5件，净变化是多少？"
+        )
+        self.assertEqual(response.outcome, Outcome.ANSWERED)
+        self.assertEqual(response.message, "净变化=+5 件")
+        role_evidence = next(
+            item
+            for item in single_direction.last_semantic_diagnostics
+            if item.startswith("change sequence roles:")
+        )
+        self.assertIn("delta-1=", role_evidence)
+        self.assertNotIn("delta-2=", role_evidence)
+        self.assertNotIn("signed_delta=-", role_evidence)
+
+        false_direction = ConversationSession()
+        response = false_direction.process(
+            "货物初始值20件，先下滑5件，继而攀升2件，净上升多少？"
+        )
+        self.assertEqual(response.outcome, Outcome.PREMISE_CONTRADICTION)
+        self.assertIsNone(re.search(r"\d", response.message))
+
     def test_semicolon_comparative_difference_is_symmetric_and_dimension_bound(self):
         session = ConversationSession()
         response = session.process(
@@ -3168,7 +3332,10 @@ class R19HardeningTests(unittest.TestCase):
         self.assertEqual(response.outcome, Outcome.ANSWERED)
         self.assertEqual(response.message, "差值=4 厘米")
         self.assertIn("comparison_difference_answer", session.last_trace)
-        self.assertEqual(session.quantitative_facts, [])
+        self.assertEqual(
+            {fact.aliases[0] for fact in session.quantitative_facts},
+            {"折岚点", "岚石点"},
+        )
 
         directed = ConversationSession()
         response = directed.process(
@@ -3324,6 +3491,40 @@ class R19HardeningTests(unittest.TestCase):
         self.assertEqual(current.outcome, Outcome.ANSWERED)
         self.assertEqual(current.message, "2.4 米")
 
+    def test_conditional_operand_after_inline_declarations_is_not_written(self):
+        session = ConversationSession()
+        text = (
+            "记录：㐀井的长度18米，𠮷段的长度7米；"
+            "如果𠮷段实际是5米，两处相隔几步"
+        )
+        parsed = InputSemanticParser().parse(text)
+        self.assertEqual(
+            parsed.semantics.declaration_slot_ids,
+            (),
+        )
+
+        response = session.process(text)
+
+        self.assertNotEqual(response.outcome, Outcome.ANSWERED)
+        self.assertEqual(
+            [
+                (fact.aliases, fact.value, fact.unit)
+                for fact in session.quantitative_facts
+            ],
+            [
+                (("㐀井",), Decimal("18"), "米"),
+                (("𠮷段",), Decimal("7"), "米"),
+            ],
+        )
+        self.assertIn(
+            "question_operand_not_declaration",
+            [
+                item["skip_reason"]
+                for item in session.last_quantity_memory_diagnostics
+                if item["slot_id"] == "slot-c:dimension:L"
+            ],
+        )
+
     def test_compact_pair_aggregate_requires_each_remembered_source(self):
         session = ConversationSession()
         session.process("记录：霁蓝绳长度2米。")
@@ -3400,10 +3601,20 @@ class R19HardeningTests(unittest.TestCase):
         self.assertEqual(updated.supersedes_turn, 1)
         self.assertEqual(framed.aliases, ("栎湖点",))
         self.assertEqual(framed.measure_label, "长度")
-        self.assertTrue(framed.explicit_update)
-        self.assertEqual(framed.supersedes_turn, 3)
+        self.assertEqual(framed.turn, 3)
+        self.assertFalse(framed.explicit_update)
+        self.assertIsNone(framed.supersedes_turn)
 
         diagnostics = session.last_quantity_memory_diagnostics[0]
+        self.assertFalse(diagnostics["written"])
+        self.assertEqual(
+            diagnostics["duplicate_suppression_decision"],
+            "suppressed_semantic_duplicate",
+        )
+        self.assertEqual(
+            diagnostics["turn_ordering"]["duplicate_match_turn"],
+            3,
+        )
         entity_span = diagnostics["raw_entity_span"]
         measure_span = diagnostics["raw_measure_span"]
         self.assertEqual(
@@ -3420,17 +3631,15 @@ class R19HardeningTests(unittest.TestCase):
         )
         current = session.process("栎湖点的长度当前值是多少？")
         self.assertEqual(current.outcome, Outcome.ANSWERED)
-        self.assertEqual(current.message, "200 厘米")
+        self.assertEqual(current.message, "2 米")
         self.assertTrue(
             any(
-                item.startswith("reference_superseded_excluded:")
-                and "source_turn=3" in item
-                and "latest_turn=4" in item
+                item.startswith("reference_bind:栎湖点;source_turn=3;")
                 for item in session.last_trace
             )
         )
 
-    def test_explicit_and_ordinary_duplicate_suppression_preserves_turn_order(self):
+    def test_revisiting_superseded_values_records_a_new_latest_fact(self):
         examples = (
             (
                 "新数据：折岚点的长度是2米。",
@@ -3450,42 +3659,134 @@ class R19HardeningTests(unittest.TestCase):
                 session.process(newer)
                 session.process(replayed)
 
-                self.assertEqual(len(session.quantitative_facts), 2)
+                self.assertEqual(len(session.quantitative_facts), 3)
                 self.assertEqual(
                     [fact.turn for fact in session.quantitative_facts],
-                    [1, 2],
+                    [1, 2, 3],
+                )
+                self.assertEqual(
+                    [fact.value for fact in session.quantitative_facts],
+                    [Decimal("2"), Decimal("3"), Decimal("2")],
                 )
                 self.assertEqual(
                     session.quantitative_facts[-1].supersedes_turn,
-                    1,
+                    2,
                 )
                 diagnostic = session.last_quantity_memory_diagnostics[0]
                 self.assertEqual(
                     diagnostic["duplicate_suppression_decision"],
-                    "suppressed_semantic_duplicate",
+                    "not_suppressed",
                 )
                 self.assertEqual(
                     diagnostic["turn_ordering"],
                     {
                         "turn": 3,
                         "latest_turn_before_write": 2,
-                        "supersedes_turn": None,
-                        "latest_turn_after_write": 2,
-                        "duplicate_match_turn": 1,
+                        "supersedes_turn": 2,
+                        "latest_turn_after_write": 3,
+                        "duplicate_match_turn": None,
                     },
                 )
                 current = session.process("折岚点的长度当前值是多少？")
                 self.assertEqual(current.outcome, Outcome.ANSWERED)
-                self.assertEqual(current.message, "3 米")
+                self.assertEqual(current.message, "2 米")
                 self.assertTrue(
                     any(
                         item.startswith(
                             "reference_superseded_excluded:alias=折岚点;"
-                            "source_turn=1;latest_turn=2;"
+                            "source_turn=1;latest_turn=3;"
                         )
                         for item in session.last_trace
                     )
                 )
+
+    def test_count_revisit_probe_preserves_latest_binding_and_current_duplicate(self):
+        session = ConversationSession()
+        inputs = (
+            "画面中人物的数量=14个。",
+            "人物的数量是多少？",
+            "画面中人物的数量=13个。",
+            "人物的数量是多少？",
+            "画面中人物的数量=14个。",
+            "人物的数量是多少？",
+            "画面中人物的数量=14个。",
+            "人物的数量是多少？",
+        )
+        observations = []
+        for text in inputs:
+            response = session.process(text)
+            observations.append(
+                (
+                    response,
+                    session.last_trace,
+                    list(session.last_quantity_memory_diagnostics),
+                )
+            )
+        responses = [response for response, _, _ in observations]
+
+        self.assertEqual(
+            [response.message for response in responses[1::2]],
+            ["14 个", "13 个", "14 个", "14 个"],
+        )
+        for (response, trace, _), expected_turn in zip(
+            observations[1::2],
+            (1, 3, 5, 5),
+        ):
+            self.assertEqual(response.outcome, Outcome.ANSWERED)
+            self.assertTrue(
+                any(
+                    re.search(
+                        rf"reference_bind:.*source_turn={expected_turn};",
+                        item,
+                    )
+                    for item in trace
+                )
+            )
+
+        self.assertEqual(
+            [(fact.turn, fact.value, fact.supersedes_turn)
+             for fact in session.quantitative_facts],
+            [
+                (1, Decimal("14"), None),
+                (3, Decimal("13"), 1),
+                (5, Decimal("14"), 3),
+            ],
+        )
+        self.assertEqual(
+            observations[6][2][0][
+                "duplicate_suppression_decision"
+            ],
+            "suppressed_semantic_duplicate",
+        )
+        self.assertEqual(
+            observations[6][2][0]["turn_ordering"][
+                "duplicate_match_turn"
+            ],
+            5,
+        )
+        self.assertTrue(
+            any(
+                item.startswith(
+                    "reference_bind:画面中人物;source_turn=5;"
+                )
+                for item in session.last_trace
+            )
+        )
+
+    def test_contextual_entity_head_does_not_bind_when_ambiguous(self):
+        session = ConversationSession()
+        session.process("画面中人物的数量=14个。")
+        session.process("剧场中人物的数量=13个。")
+
+        response = session.process("人物的数量是多少？")
+
+        self.assertEqual(response.outcome, Outcome.NEED_INPUT)
+        self.assertFalse(
+            any(
+                item.startswith("reference_bind:")
+                for item in session.last_trace
+            )
+        )
 
     def test_attention_prefix_and_entity_side_frame_keep_exact_fact_identity(self):
         for prefix in (
@@ -3584,55 +3885,95 @@ class R19HardeningTests(unittest.TestCase):
                 self.assertIn("denominator=slot-a", response.evidence[0])
                 self.assertEqual(session.quantitative_facts, [])
 
-    def test_explicit_difference_questions_do_not_pollute_reference_facts(self):
-        session = ConversationSession()
+    def test_explicit_difference_declarations_are_bound_per_clause(self):
         examples = (
             (
                 "线轴的长度29米，布边的长度2米，两者相差多少",
                 "差值=27 米",
+                ("线轴", "布边"),
             ),
             (
                 "线轴的长度5米，砖井的水位2米，两者相差多少",
                 "差值=3 米",
+                ("线轴", "砖井"),
             ),
             (
                 "盐包的重量46千克，谷砣的重量11千克，两者相差多少",
                 "差值=35 千克",
+                ("盐包", "谷砣"),
             ),
             (
                 "盐包的重量12千克，薯篓的重量39千克，两者相差多少",
                 "差值=27 千克",
+                ("盐包", "薯篓"),
             ),
         )
-        for text, expected in examples:
+        for text, expected, aliases in examples:
             with self.subTest(text=text):
                 parsed = InputSemanticParser().parse(text)
                 self.assertIsInstance(
                     parsed.semantics.assertions[0],
                     QuantityDifferenceAssertion,
                 )
+                self.assertEqual(
+                    parsed.semantics.declaration_slot_ids,
+                    parsed.semantics.selected_slot_ids,
+                )
+                session = ConversationSession()
                 response = session.process(text)
                 self.assertEqual(response.outcome, Outcome.ANSWERED)
                 self.assertEqual(response.message, expected)
-                self.assertEqual(session.quantitative_facts, [])
+                self.assertEqual(
+                    {
+                        fact.aliases[0]
+                        for fact in session.quantitative_facts
+                    },
+                    set(aliases),
+                )
+                self.assertTrue(
+                    all(fact.turn == 1 for fact in session.quantitative_facts)
+                )
+                self.assertTrue(
+                    all(
+                        item["written"]
+                        for item in session.last_quantity_memory_diagnostics
+                    )
+                )
 
-        followup = session.process("线轴的长度变化了多少")
-        self.assertNotEqual(followup.outcome, Outcome.ANSWERED)
+        followup = ConversationSession()
+        followup.process(examples[0][0])
+        followup_response = followup.process("线轴的长度变化了多少")
+        self.assertNotEqual(followup_response.outcome, Outcome.ANSWERED)
 
-        tea_session = ConversationSession()
-        first = tea_session.process(
-            "茶卤一开始是30度，上升了7度，上升了5度，上升了5度，下降了4度，最终是多少"
+    def test_question_and_hypothetical_clause_values_are_not_remembered(self):
+        task = ConversationSession()
+        task_response = task.process(
+            "题目：梨汀点的长度是2米，之后变化量是多少？"
         )
-        self.assertEqual(first.message, "最终值=43 度")
-        second = tea_session.process(
-            "醋液的酸度2度，茶卤的咸度28度，两者相差多少"
+        self.assertNotEqual(task_response.outcome, Outcome.ANSWERED)
+        self.assertEqual(task.quantitative_facts, [])
+
+        conditional = ConversationSession()
+        conditional_response = conditional.process(
+            "甲比乙多多少，如果乙是5米？"
         )
-        self.assertEqual(second.message, "差值=26 度")
-        self.assertEqual(tea_session.quantitative_facts, [])
-        self.assertNotEqual(
-            tea_session.process("茶卤的咸度变化了多少").outcome,
-            Outcome.ANSWERED,
+        self.assertNotEqual(conditional_response.outcome, Outcome.ANSWERED)
+        self.assertEqual(conditional.quantitative_facts, [])
+        self.assertTrue(
+            all(
+                not item["written"]
+                for item in conditional.last_quantity_memory_diagnostics
+            )
         )
+
+    def test_cross_turn_difference_remains_unresolved_without_inline_operands(self):
+        session = ConversationSession()
+        session.process("记录：霁蓝绳的长度12米。")
+        session.process("闲聊：稍后再核对这两条记录。")
+        session.process("记录：岚灰绳的长度500厘米。")
+        response = session.process("霁蓝绳和岚灰绳的长度差值是多少？")
+        self.assertEqual(response.outcome, Outcome.NEED_INPUT)
+        self.assertFalse(re.search(r"\d", response.message))
 
     def test_delta_sequences_answer_final_value_or_requested_net_direction(self):
         examples = (
@@ -3826,18 +4167,27 @@ class R34SemanticSequenceTests(unittest.TestCase):
         )
         self.assertFalse(response.message.startswith("增加幅度="))
 
-    def test_composite_difference_operands_are_not_world_facts(self):
+    def test_composite_difference_declarations_become_source_facts(self):
         session = ConversationSession()
         answer = session.process(
             "线轴的长度29米，布边的长度2米，一问两者之差是多少？"
         )
         self.assertEqual(answer.outcome, Outcome.ANSWERED)
         self.assertEqual(answer.message, "差值=27 米")
-        self.assertEqual(session.quantitative_facts, [])
+        self.assertEqual(
+            {fact.aliases[0] for fact in session.quantitative_facts},
+            {"线轴", "布边"},
+        )
+        self.assertTrue(
+            all(
+                fact.measure_label == "长度" and fact.turn == 1
+                for fact in session.quantitative_facts
+            )
+        )
 
         follow_up = session.process("线轴的长度变化量是多少？")
         self.assertNotEqual(follow_up.outcome, Outcome.ANSWERED)
-        self.assertEqual(session.quantitative_facts, [])
+        self.assertEqual(len(session.quantitative_facts), 2)
 
     def test_compact_capacity_roles_reject_overfull_percent_without_harming_valid_ratio(self):
         valid = ConversationSession().process(
@@ -4067,6 +4417,116 @@ class R34SemanticSequenceTests(unittest.TestCase):
         )
         self.assertNotEqual(incompatible_sum.outcome, Outcome.ANSWERED)
         self.assertFalse(re.search(r"\d", incompatible_sum.message))
+
+    def test_r34_direction_feature_variations_and_seed_precedence(self):
+        from r34_continuous_replay import _generated_direction_variation_items
+
+        variation_items = _generated_direction_variation_items()
+        self.assertEqual(len(variation_items), 120)
+        cue_surface = "".join(rule_core_module._INCREASE_CUES) + "".join(
+            rule_core_module._DECREASE_CUES
+        )
+        self.assertTrue(
+            all(
+                verb not in cue_surface
+                for verb in (
+                    "扩展",
+                    "膨胀",
+                    "攀高",
+                    "拓宽",
+                    "隆起",
+                    "伸展",
+                    "收窄",
+                    "萎缩",
+                    "坠低",
+                    "沉降",
+                    "凹陷",
+                    "塌陷",
+                )
+            )
+        )
+        expected = {
+            "净变化是多少？": ("净变化=+3", "change_net"),
+            "累计增加多少？": ("累计增加幅度=5", "change_cumulative"),
+            "累计下降多少？": ("累计下降幅度=2", "change_cumulative"),
+            "最终值是多少？": ("最终值=23", "change_net"),
+        }
+        for item in variation_items:
+            with self.subTest(row_id=item["id"]):
+                session = ConversationSession()
+                response = session.process(item["text"])
+                answer_prefix, route = expected[item["text"].split("，")[-1]]
+                self.assertEqual(response.outcome, Outcome.ANSWERED)
+                self.assertTrue(response.message.startswith(answer_prefix))
+                self.assertTrue(
+                    response.message.endswith(("米", "秒", "千克", "升", "°C"))
+                )
+                self.assertEqual(
+                    session.last_semantic_route.species.value,
+                    route,
+                )
+                self.assertIn("change_sequence_answer", session.last_trace)
+                self.assertTrue(
+                    any(
+                        item.startswith("change sequence roles: baseline=")
+                        for item in session.last_semantic_diagnostics
+                    )
+                )
+                self.assertFalse(
+                    any(
+                        item.startswith("semantic_resolution:sum_operands:")
+                        for item in session.last_trace
+                    )
+                )
+
+        for text, expected_message in (
+            (
+                "甲长度=12米，乙长度=5米，问两个数据的间距是几米？",
+                "差值=7 米",
+            ),
+            (
+                "甲的距离为12米，乙的距离为5米，问它们间隔几何？",
+                "差值=7 米",
+            ),
+        ):
+            session = ConversationSession()
+            response = session.process(text)
+            self.assertEqual(response.outcome, Outcome.ANSWERED)
+            self.assertEqual(response.message, expected_message)
+            self.assertEqual(session.last_semantic_route.species.value, "difference")
+            self.assertIn("comparison_difference_answer", session.last_trace)
+            self.assertFalse(
+                any(item.startswith("seed_rule_dispatch") for item in session.last_trace)
+            )
+
+    def test_route_without_change_query_intent_returns_clarification(self):
+        from dataclasses import replace
+
+        text = "货物初始值20件，先增加5件，再减少2件，净变化是多少？"
+        parsed = InputSemanticParser().parse(text)
+        change = next(
+            assertion
+            for assertion in parsed.semantics.assertions
+            if isinstance(assertion, ChangeDirectionAssertion)
+        )
+        semantics = replace(
+            parsed.semantics,
+            assertions=(replace(change, magnitude_requested=False),),
+        )
+        session = ConversationSession()
+        response = session.process(text, semantics=semantics)
+        self.assertEqual(response.outcome, Outcome.NEED_INPUT)
+        self.assertIsNone(re.search(r"\d", response.message))
+        self.assertEqual(response.missing, ("change query intent",))
+        self.assertTrue(
+            any(
+                item.startswith(
+                    "semantic_change_sequence_evaluation:route=change_net"
+                )
+                for item in session.last_trace
+            )
+        )
+        self.assertNotIn("change_sequence_answer", session.last_trace)
 
     def test_baseline_surface_variants_do_not_fall_back_to_multi_sum(self):
         examples = (
@@ -4480,6 +4940,98 @@ class R34SemanticSequenceTests(unittest.TestCase):
                         for item in session.last_trace
                     )
                 )
+
+    def test_r34_ratio_compact_surfaces_preserve_legacy_and_explicit_roles(self):
+        examples = (
+            (
+                "量得甲梁长度8米，测得乙梁长度2米，问倍数？",
+                "比例=4.000 倍",
+                "slot-a:dimension:L",
+                "slot-b:dimension:L",
+            ),
+            (
+                "量得甲梁长度8米，测得乙梁长度2米，问倍数关系如何？",
+                "比例=4.000 倍",
+                "slot-a:dimension:L",
+                "slot-b:dimension:L",
+            ),
+            (
+                "量得甲梁长度8米，测得乙梁长度2米，倍数关系如何？",
+                "比例=4.000 倍",
+                "slot-a:dimension:L",
+                "slot-b:dimension:L",
+            ),
+            (
+                "量得甲梁长度8米，测得乙梁长度2米，甲是乙的几倍？",
+                "比例=4.000 倍",
+                "slot-a:dimension:L",
+                "slot-b:dimension:L",
+            ),
+            (
+                "量得甲梁长度8米，测得乙梁长度2米，问乙对甲的倍数关系如何？",
+                "比例=0.250 倍",
+                "slot-b:dimension:L",
+                "slot-a:dimension:L",
+            ),
+            (
+                "读得甲梁长8米，记录乙梁长2米，甲相对于乙的比例关系如何？",
+                "比例=4.000 倍",
+                "slot-a:dimension:L",
+                "slot-b:dimension:L",
+            ),
+            (
+                "量得甲梁长度8米，测得乙梁长度2米，问甲相对于乙的比例是多少？",
+                "比例=4.000 倍",
+                "slot-a:dimension:L",
+                "slot-b:dimension:L",
+            ),
+        )
+        for text, expected, numerator, denominator in examples:
+            with self.subTest(text=text):
+                session = ConversationSession()
+                response = session.process(text)
+                self.assertEqual(response.outcome, Outcome.ANSWERED)
+                self.assertEqual(response.message, expected)
+                self.assertEqual(session.last_semantic_route.species.value, "ratio")
+                self.assertIn("semantic_ratio_answer", session.last_trace)
+                role_diagnostic = next(
+                    item
+                    for item in session.last_trace
+                    if item.startswith("semantic_resolution:ratio_roles:")
+                )
+                self.assertIn(f"numerator={numerator}", role_diagnostic)
+                self.assertIn(f"denominator={denominator}", role_diagnostic)
+
+        unresolved = ConversationSession()
+        response = unresolved.process(
+            "量得甲梁长度8米，测得乙梁长度2米，比例是多少？"
+        )
+        self.assertEqual(response.outcome, Outcome.NEED_INPUT)
+        self.assertIsNone(unresolved.last_semantic_route)
+        self.assertFalse(re.search(r"\d", response.message))
+
+        incompatible = ConversationSession()
+        response = incompatible.process(
+            "量得甲梁长度8米，测得乙箱质量2千克，甲是乙的几倍？"
+        )
+        self.assertEqual(response.outcome, Outcome.NO_EVIDENCE)
+        self.assertEqual(incompatible.last_semantic_route.species.value, "ratio")
+        self.assertFalse(re.search(r"\d", response.message))
+
+        part_whole = ConversationSession()
+        response = part_whole.process(
+            "甲桶总量10升，其中一部分4升，该部分占总量的比例是多少？"
+        )
+        self.assertEqual(response.outcome, Outcome.ANSWERED)
+        self.assertEqual(response.message, "比例=0.400 无量纲")
+        self.assertEqual(part_whole.last_semantic_route.species.value, "partwhole")
+
+        inverse_trap = ConversationSession()
+        response = inverse_trap.process(
+            "甲绳长2米，乙绳长8米，甲比乙大多少倍？"
+        )
+        self.assertNotEqual(response.outcome, Outcome.ANSWERED)
+        self.assertFalse(re.search(r"\d", response.message))
 
     def test_recent_and_current_quantity_requests_bind_latest_fact(self):
         session = ConversationSession()

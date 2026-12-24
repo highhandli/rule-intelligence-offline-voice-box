@@ -13,7 +13,7 @@ python examples\demo.py
 Expected properties:
 
 - `compileall` exits with status 0;
-- unittest discovery completes without failures (324 tests in the export smoke run);
+- unittest discovery completes without failures (403 tests in the r35-season export smoke run);
 - `examples/demo.py` writes generated output under `evidence/`;
 - absent private corpus files do not break the unit suite.
 

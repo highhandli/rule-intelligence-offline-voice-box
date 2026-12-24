@@ -402,3 +402,130 @@ this chapter — cloud intelligence answers questions, offline intelligence
 holds the ground — is not a vision of a chain that might exist, but the
 recognition of one that already did. The field came first, the philosophy
 after; the philosophy is only the field's reflection.
+
+## 11.11 The second field: a crossmodal offline closed loop (2026-12-21)
+
+Section 11.10 entered the first field into the record: sound in, coils
+moving, the rule engine holding the greenhouses. On a late-December day,
+a second field closed on a Raspberry Pi 5 — and it is not a repetition of
+the first. It is an escalation of the evidence: **this time, memory crossed
+modalities**.
+
+The shape of the chain: one photograph from the camera yields six detected
+objects under Florence-2; the normalization layer translates them into six
+counting propositions — "the number of desks in the scene is 1" — injected
+into the r7 session engine. Then the human speaks, and the question is not
+about a device but about the world: "what is in the room?" The speech is
+segmented by our own VAD, recognized streaming by zipformer, routed as a
+scene query, and the bridge fans it out over the closed perception
+vocabulary into per-entity count queries. The engine recalls each one,
+each with lineage, and the answer is composed: "In the scene there are:
+1 desk, 1 table, 1 chair, 1 bottle, 1 laptop, 1 pair of shoes (observation
+frame 1)." The follow-up "how many chairs are there" receives the engine's
+native format: "chair is 1 (bound to input turn 3)."
+
+Set this chain beside 11.10 and something that was previously only an
+architecture diagram becomes a measurement for the first time: **the
+propositions enter through the camera, the answers leave through the
+microphone, and the engine in between contains not one line of
+modality-specific code.** Vision and voice are mere producers and consumers
+of propositions — the intelligence sits in the kernel, not in the
+frontends. That sentence was a design intention before; it is a measured
+result now.
+
+### 11.11.1 The legitimate boundary of enumeration
+
+The question "what is in the room" is itself a lesson. Fed directly to the
+engine, it receives an honest refusal — enumeration lies outside the
+auditable quantitative rule domain. That is not a defect; it is the
+enumeration taboo on duty. Yet the need to enumerate is legitimate: people
+simply ask this way. The answer lies at the boundary: **the taboo governs
+the engine's interior; vocabulary closure governs the perceptual
+periphery.** The perception frontend's vocabulary is an artifact of human
+closure — bottle, chair, desk, a written list in black and white.
+Enumerating over a closed vocabulary and fanning each item out into the
+engine's own count queries means every number in the composed answer is
+the engine's own recall, carrying its lineage turn. The engine never
+enumerates, yet the answer enumerates — the enumeration happened where it
+is legal. Generalized one step: for any legitimate need outside the
+engine's domain, the first move is not to cut an opening in the engine,
+but to ask whether the need can be moved to the closed side of the
+boundary.
+
+### 11.11.2 The pathology and physiology of silence
+
+The most valuable lesson in debugging this chain was a pathology that
+previously had no name. Certain speech segments recognized as empty — not
+wrong characters, not garbage, but cleanly empty strings. The first
+instinct is to blame pronunciation or the model, but control-variable
+experiments isolated a single variable: level. The USB microphone's speech
+peaks at RMS ~500 while zipformer's training distribution expects
+thousands — at low input level the acoustic model simply goes deaf and
+returns nothing. Multiply the gain by three and text appears immediately;
+lengthening the trailing-silence padding does nothing at all. **"Empty
+recognition" is an independent pathology requiring control-variable
+isolation; defaulting to blaming pronunciation or model is the debugger's
+laziness toward oneself.**
+
+Yet the same phenomenon has a second face, physiology rather than
+pathology: this neural frontend, when uncertain, returns emptiness rather
+than confabulation — it has no uncertainty output, so silence is its
+honest shape. Compare the meter-reading pipeline's finding: whole-image
+OCR is confidently wrong at every rotation, and only correct after crop
+and upscale — the former is hallucination, the latter honesty. Neural
+frontends do not report their own confidence, **so zero-emission
+discipline cannot be expected from the frontend's self-restraint; the
+pipeline must add it structurally**: structural gates plus refusal on the
+meter line, AGC plus segment audit on the voice line. Between hallucination
+and silence stands an entire discipline of pipeline.
+
+### 11.11.3 The ownership of segmentation
+
+The first voice architecture died of an outsourcing decision: "when has
+the speaker finished" was outsourced to the default parameters of sherpa's
+endpoint detection — which never fired on the noise floor of a real room,
+merging two utterances into one endlessly growing stream. The fix was not
+tuning but repossession: our own VAD owns the segmentation (three frames
+to open, 0.7 seconds of silence to close — battle-tested T113 constants),
+the recognizer transcribes only closed segments, one independent stream
+per segment with a trailing flush. After the fix, light syllables came
+back to life — the "le/ma" of "did it turn on" had previously been crushed
+at the streaming tail; now they decode in full. **Utterance boundaries are
+system-level semantic decisions and cannot be outsourced to a generic
+component's defaults** — a generic component's defaults are calibrated for
+someone else's room.
+
+### 11.11.4 Size figures, the edge-box edition
+
+Section 11.10 closed with KB versus GB. The second field adds a row of
+edge-box resource envelopes (Pi 5, 4GB, measured 2026-12-21): the voice
+pipeline fully loaded and resident takes 325MB at 0.5% idle CPU — while
+vision inference saturates the cores beside it, it does not even flinch.
+The vision inference process peaks at 1.5-1.6GB and about 3.2 cores. The
+dual-line concurrent system peak is 2187MB of 4048MB, leaving 1.9GB of
+headroom. Decoding a two-second utterance takes 0.39 seconds alone,
+degrading to 0.73 seconds under concurrency — still 2.7 times realtime,
+imperceptible in interaction. The verdict, ordered by bottleneck: **memory
+before CPU**; minute-cadence vision and realtime voice can share one box
+without reserving a core for voice. A machine that holds the ground must
+first hold itself together inside one box.
+
+### 11.11.5 The honest list
+
+The record must carry the full account: device actions are currently
+simulated hooks — GPIO is not yet wired, so "turn on the living-room
+light" executes a rule plan, not a relay. The wake phrase drifts
+acoustically (the xiaolü/xiaoli/xiaolü homophone family) and is
+normalized at the text layer by the engine's nineteen-alias table; the
+acoustic KWS channel is in place but unwired. Freshness annotation is
+already live (answers carry "observation frame 1"), but the
+observation-decay semantics itself — a cup seen two hours ago is not a cup
+present now — has not yet been empirically probed and remains sealed as
+the next season's first agenda item. The second field is not a terminus:
+it proves that memory can cross modalities; it does not yet prove that
+memory knows how to grow old.
+
+Two fields now stand side by side: one proving the rule engine can hold
+the devices, one proving symbolic memory can cross modalities. The
+philosophy is the same reflection — but what it reflects has turned from
+singular to plural.

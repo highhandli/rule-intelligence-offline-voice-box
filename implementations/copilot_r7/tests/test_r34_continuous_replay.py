@@ -1,19 +1,103 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import r34_continuous_replay as replay_module
 from r34_continuous_replay import (
     AUTHORED_STREAM,
+    _authored_items,
+    _generated_clause_binding_items,
+    _generated_difference_variation_items,
+    _generated_gap_question_items,
     _read_items,
     _replay,
     _validate_order,
 )
+from rule_core import ConversationSession, Outcome
 
 
 class R34ContinuousReplayTests(unittest.TestCase):
+    def test_transition_report_streams_common_rows_and_keeps_migrations_unscored(self):
+        baseline = {
+            "id": "h33-0001",
+            "outcome": "no_evidence",
+            "semantic_route": None,
+            "answer_value": None,
+            "answer_unit": None,
+            "refusal_boundary": "decline_without_evidence",
+            "source_turns": [],
+            "binding_diagnostics": [],
+        }
+        after = {
+            **baseline,
+            "outcome": "need_input",
+            "refusal_boundary": "clarify",
+        }
+        authored = {
+            **baseline,
+            "id": "r34-synth-0001",
+            "outcome": "answered",
+            "semantic_route": "difference",
+            "answer_value": "5",
+            "answer_unit": "ppm",
+            "refusal_boundary": "answered",
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            before_root = root / replay_module.BEFORE_RUN_ID
+            run_dir = root / "run"
+            for name in ("r33_5000", "r34_authored"):
+                (before_root / name).mkdir(parents=True)
+                (run_dir / name).mkdir(parents=True)
+
+            def write_rows(path, rows):
+                path.write_text(
+                    "".join(
+                        json.dumps(row, sort_keys=True) + "\n"
+                        for row in rows
+                    ),
+                    encoding="utf-8",
+                )
+
+            write_rows(before_root / "r33_5000" / "rows.jsonl", [baseline])
+            write_rows(
+                run_dir / "r33_5000" / "rows.jsonl",
+                [after, {**after, "id": "h33-0002"}],
+            )
+            write_rows(
+                before_root / "r34_authored" / "rows.jsonl",
+                [authored],
+            )
+            write_rows(
+                run_dir / "r34_authored" / "rows.jsonl",
+                [authored, {**authored, "id": "r34-synth-0002"}],
+            )
+            with patch.object(replay_module, "OUTPUT_ROOT", root):
+                replay_module._write_behavior_transitions(run_dir)
+            report = json.loads(
+                (run_dir / "behavior_transitions_unscored.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+
+        self.assertEqual(report["scoring"], "unscored")
+        r33 = report["streams"]["r33_5000"]
+        self.assertEqual(r33["rows_compared"], 1)
+        self.assertEqual(r33["new_rows_after_only"], ["h33-0002"])
+        self.assertEqual(r33["outcome_migrations_unscored"][0]["rows"], 1)
+        self.assertTrue(r33["rows"][0]["changed"])
+        authored_report = report["streams"]["r34_authored"]
+        self.assertEqual(
+            authored_report["new_rows_after_only"],
+            ["r34-synth-0002"],
+        )
+        self.assertFalse(authored_report["rows"][0]["changed"])
+
     def test_replay_writes_ordered_rows_from_one_session_without_source_text(self):
         items = [
             {"id": "r34-synth-0001", "text": "请登记：㐀井的长度读数是7厘米"},
@@ -83,7 +167,7 @@ class R34ContinuousReplayTests(unittest.TestCase):
             _validate_order(rows, "h33-", 2)
 
     def test_authored_stream_proves_exact_bindings_across_delayed_turns(self):
-        items = _read_items(AUTHORED_STREAM)
+        items = _authored_items()
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary) / "stream"
             summary = _replay(
@@ -105,7 +189,7 @@ class R34ContinuousReplayTests(unittest.TestCase):
 
         self.assertEqual(summary["session"]["session_instances"], 1)
         self.assertEqual(summary["session"]["resets_within_stream"], 0)
-        self.assertEqual(summary["rows_processed"], 266)
+        self.assertEqual(summary["rows_processed"], len(items))
         declaration = rows["r34-synth-0063"]["memory_binding_evidence"][0]
         self.assertEqual(declaration["canonical_entity_alias"], "㐀井")
         self.assertEqual(declaration["canonical_measure_key"], "长度")
@@ -146,6 +230,48 @@ class R34ContinuousReplayTests(unittest.TestCase):
             rows["r34-synth-0080"]["outcome"],
             "answered",
         )
+
+        declaration_rows = rows["r34-synth-0559"]
+        self.assertEqual(
+            [
+                item["canonical_entity_alias"]
+                for item in declaration_rows["memory_binding_evidence"]
+            ],
+            ["𫵷", "𫶷"],
+        )
+        self.assertTrue(
+            all(
+                item["written"]
+                and item["canonical_measure_key"] == "长度"
+                and item["identity_assertions"][
+                    "entity_slice_equals_canonical_alias"
+                ]
+                for item in declaration_rows["memory_binding_evidence"]
+            )
+        )
+        self.assertEqual(
+            rows["r34-synth-0560"]["memory_write_diagnostics"],
+            [],
+        )
+        for row_id in ("r34-synth-0561", "r34-synth-0562"):
+            self.assertEqual(rows[row_id]["outcome"], "answered")
+            self.assertEqual(rows[row_id]["answer_value"], "8")
+            self.assertEqual(rows[row_id]["answer_unit"], "米")
+            self.assertEqual(rows[row_id]["source_turns"], [559])
+        difference_row = rows["r34-synth-0563"]
+        self.assertEqual(difference_row["outcome"], "answered")
+        self.assertEqual(difference_row["semantic_route"], "difference")
+        self.assertEqual(difference_row["answer_value"], "7")
+        self.assertEqual(difference_row["answer_unit"], "千克")
+        for row_id, unit in (
+            ("r34-synth-0564", "件"),
+            ("r34-synth-0565", "件"),
+            ("r34-synth-0566", "千克"),
+        ):
+            self.assertEqual(rows[row_id]["outcome"], "answered")
+            self.assertEqual(rows[row_id]["semantic_route"], "change_net")
+            self.assertEqual(rows[row_id]["answer_value"], "23")
+            self.assertEqual(rows[row_id]["answer_unit"], unit)
         wrapped_declaration = rows["r34-synth-0086"]["memory_binding_evidence"][0]
         self.assertEqual(
             wrapped_declaration["canonical_entity_alias"],
@@ -155,13 +281,22 @@ class R34ContinuousReplayTests(unittest.TestCase):
             wrapped_declaration["canonical_measure_key"],
             "长度",
         )
-        self.assertTrue(wrapped_declaration["written"])
+        self.assertFalse(wrapped_declaration["written"])
+        self.assertEqual(
+            wrapped_declaration["duplicate_suppression_decision"],
+            "suppressed_semantic_duplicate",
+        )
+        self.assertEqual(
+            wrapped_declaration["turn_ordering"]["duplicate_match_turn"],
+            68,
+        )
         self.assertTrue(
             wrapped_declaration["identity_assertions"][
                 "entity_slice_equals_canonical_alias"
             ]
         )
-        self.assertIn(86, rows["r34-synth-0088"]["source_turns"])
+        self.assertIn(68, rows["r34-synth-0088"]["source_turns"])
+        self.assertNotIn(86, rows["r34-synth-0088"]["source_turns"])
         self.assertTrue(
             any(
                 item.startswith("reference_superseded_excluded:")
@@ -198,9 +333,17 @@ class R34ContinuousReplayTests(unittest.TestCase):
             mixed_declaration[0]["canonical_entity_alias"],
             "梨汀点",
         )
-        self.assertTrue(mixed_declaration[0]["written"])
-        self.assertIn(101, rows["r34-synth-0102"]["source_turns"])
-        self.assertTrue(
+        self.assertFalse(mixed_declaration[0]["written"])
+        self.assertEqual(
+            mixed_declaration[0]["duplicate_suppression_decision"],
+            "suppressed_semantic_duplicate",
+        )
+        self.assertEqual(
+            mixed_declaration[0]["turn_ordering"]["duplicate_match_turn"],
+            92,
+        )
+        self.assertIn(92, rows["r34-synth-0102"]["source_turns"])
+        self.assertFalse(
             any(
                 item.startswith(
                     "reference_superseded_excluded:alias=梨汀点;source_turn=92;"
@@ -317,7 +460,15 @@ class R34ContinuousReplayTests(unittest.TestCase):
             framed_declaration["canonical_measure_key"],
             "长度",
         )
-        self.assertTrue(framed_declaration["written"])
+        self.assertFalse(framed_declaration["written"])
+        self.assertEqual(
+            framed_declaration["duplicate_suppression_decision"],
+            "suppressed_semantic_duplicate",
+        )
+        self.assertEqual(
+            framed_declaration["turn_ordering"]["duplicate_match_turn"],
+            133,
+        )
         self.assertTrue(
             framed_declaration["identity_assertions"][
                 "entity_slice_equals_canonical_alias"
@@ -329,8 +480,8 @@ class R34ContinuousReplayTests(unittest.TestCase):
             ]
         )
         self.assertEqual(rows["r34-synth-0136"]["outcome"], "answered")
-        self.assertEqual(rows["r34-synth-0136"]["answer_value"], "200")
-        self.assertIn(134, rows["r34-synth-0136"]["source_turns"])
+        self.assertEqual(rows["r34-synth-0136"]["answer_value"], "2")
+        self.assertIn(133, rows["r34-synth-0136"]["source_turns"])
 
         updated_declaration = rows["r34-synth-0137"]["memory_binding_evidence"][0]
         self.assertEqual(
@@ -348,7 +499,7 @@ class R34ContinuousReplayTests(unittest.TestCase):
             any(
                 item.startswith(
                     "reference_superseded_excluded:alias=栎湖点;"
-                    "source_turn=134;latest_turn=137;"
+                    "source_turn=133;latest_turn=137;"
                 )
                 for item in latest["binding_diagnostics"]
             )
@@ -383,8 +534,8 @@ class R34ContinuousReplayTests(unittest.TestCase):
         self.assertIsNone(rows["r34-synth-0145"]["answer_value"])
 
         for row_id, expected_value, source_turn in (
-            ("r34-synth-0150", "3", 147),
-            ("r34-synth-0155", "5", 152),
+            ("r34-synth-0150", "3", 149),
+            ("r34-synth-0155", "5", 154),
             ("r34-synth-0158", "90", 157),
             ("r34-synth-0161", "8", 160),
         ):
@@ -397,11 +548,11 @@ class R34ContinuousReplayTests(unittest.TestCase):
         for row_id, expected_turn, expected_update, expected_latest in (
             ("r34-synth-0146", 146, True, 146),
             ("r34-synth-0147", 147, False, 147),
-            ("r34-synth-0148", 148, True, 147),
-            ("r34-synth-0149", 149, False, 147),
+            ("r34-synth-0148", 148, True, 148),
+            ("r34-synth-0149", 149, False, 149),
             ("r34-synth-0152", 152, True, 152),
-            ("r34-synth-0153", 153, False, 152),
-            ("r34-synth-0154", 154, True, 152),
+            ("r34-synth-0153", 153, False, 153),
+            ("r34-synth-0154", 154, True, 154),
             ("r34-synth-0157", 157, True, 157),
             ("r34-synth-0160", 160, False, 160),
         ):
@@ -425,20 +576,29 @@ class R34ContinuousReplayTests(unittest.TestCase):
                     expected_latest,
                 )
 
-        for row_id in ("r34-synth-0148", "r34-synth-0149"):
+        for row_id, supersedes_turn in (
+            ("r34-synth-0148", 147),
+            ("r34-synth-0149", 148),
+            ("r34-synth-0153", 152),
+            ("r34-synth-0154", 153),
+        ):
             diagnostic = rows[row_id]["memory_binding_evidence"][0]
-            self.assertFalse(diagnostic["written"])
+            self.assertTrue(diagnostic["written"])
             self.assertEqual(
                 diagnostic["duplicate_suppression_decision"],
-                "suppressed_semantic_duplicate",
+                "not_suppressed",
             )
             self.assertEqual(
                 diagnostic["turn_ordering"]["latest_turn_after_write"],
-                147,
+                int(row_id[-4:]),
+            )
+            self.assertEqual(
+                diagnostic["turn_ordering"]["supersedes_turn"],
+                supersedes_turn,
             )
         self.assertTrue(
             any(
-                item.startswith("reference_bind:") and "source_turn=147" in item
+                item.startswith("reference_bind:") and "source_turn=149" in item
                 for item in rows["r34-synth-0150"]["binding_diagnostics"]
             )
         )
@@ -446,21 +606,28 @@ class R34ContinuousReplayTests(unittest.TestCase):
             any(
                 item.startswith(
                     "reference_superseded_excluded:alias=折岚线;"
-                    "source_turn=146;latest_turn=147;"
+                    "source_turn=146;latest_turn=149;"
                 )
                 for item in rows["r34-synth-0150"]["binding_diagnostics"]
             )
         )
-        for row_id in ("r34-synth-0153", "r34-synth-0154"):
+        for row_id, latest_turn, supersedes_turn in (
+            ("r34-synth-0153", 153, 152),
+            ("r34-synth-0154", 154, 153),
+        ):
             diagnostic = rows[row_id]["memory_binding_evidence"][0]
-            self.assertFalse(diagnostic["written"])
+            self.assertTrue(diagnostic["written"])
             self.assertEqual(
                 diagnostic["duplicate_suppression_decision"],
-                "suppressed_semantic_duplicate",
+                "not_suppressed",
             )
             self.assertEqual(
                 diagnostic["turn_ordering"]["latest_turn_after_write"],
-                152,
+                latest_turn,
+            )
+            self.assertEqual(
+                diagnostic["turn_ordering"]["supersedes_turn"],
+                supersedes_turn,
             )
 
         attention = rows["r34-synth-0162"]["memory_binding_evidence"][0]
@@ -508,13 +675,22 @@ class R34ContinuousReplayTests(unittest.TestCase):
         self.assertIsNone(rows["r34-synth-0172"]["answer_value"])
         self.assertEqual(rows["r34-synth-0173"]["outcome"], "answered")
         self.assertEqual(rows["r34-synth-0173"]["answer_value"], "3")
-        self.assertFalse(
-            any(
-                item.startswith("quantity_fact_recorded:")
-                for item in rows["r34-synth-0173"]["memory_write_diagnostics"]
+        self.assertEqual(
+            {
+                item["canonical_entity_alias"]
+                for item in rows["r34-synth-0173"]["memory_binding_evidence"]
+            },
+            {"枯汀绳", "云岸尺"},
+        )
+        self.assertTrue(
+            all(
+                item["written"]
+                for item in rows["r34-synth-0173"]["memory_binding_evidence"]
             )
         )
-        self.assertNotEqual(rows["r34-synth-0174"]["outcome"], "answered")
+        self.assertEqual(rows["r34-synth-0174"]["outcome"], "answered")
+        self.assertEqual(rows["r34-synth-0174"]["answer_value"], "5")
+        self.assertEqual(rows["r34-synth-0174"]["source_turns"], [173])
 
         for row_id, value, semantics in (
             ("r34-synth-0212", "3", "signed_delta_sum"),
@@ -740,6 +916,26 @@ class R34ContinuousReplayTests(unittest.TestCase):
             ("r34-synth-0263", "answered", "-3", "件", "change_net", "change_sequence_answer"),
             ("r34-synth-0265", "answered", "1.5", "米", "multi_sum", "semantic_sum_answer"),
             ("r34-synth-0266", "answered", "5", "件", "change_cumulative", "change_sequence_answer"),
+            ("r34-synth-0277", "answered", "5", "米", "difference", "comparison_difference_answer"),
+            ("r34-synth-0282", "answered", "17", "件", "change_net", "change_sequence_answer"),
+            ("r34-synth-0283", "answered", "17", "件", "change_net", "change_sequence_answer"),
+            ("r34-synth-0284", "answered", "-3", "件", "change_net", "change_sequence_answer"),
+            ("r34-synth-0285", "answered", "3", "件", "change_net", "change_sequence_answer"),
+            ("r34-synth-0287", "answered", "1.5", "米", "multi_sum", "semantic_sum_answer"),
+            ("r34-synth-0288", "answered", "4", "倍", "ratio", "semantic_ratio_answer"),
+            ("r34-synth-0289", "answered", "5", "件", "change_cumulative", "change_sequence_answer"),
+            ("r34-synth-0290", "answered", "2", "件", "change_cumulative", "change_sequence_answer"),
+            ("r34-synth-0291", "answered", "-3", "件", "change_net", "change_sequence_answer"),
+            ("r34-synth-0296", "answered", "5", "米", "difference", "comparison_difference_answer"),
+            ("r34-synth-0297", "answered", "5", "ppm", "difference", "comparison_difference_answer"),
+            ("r34-synth-0298", "answered", "4", "倍", "ratio", "semantic_ratio_answer"),
+            ("r34-synth-0299", "answered", "4", "倍", "ratio", "semantic_ratio_answer"),
+            ("r34-synth-0300", "answered", "4", "倍", "ratio", "semantic_ratio_answer"),
+            ("r34-synth-0303", "answered", "0.4", "无量纲", "partwhole", "semantic_part_whole_ratio_answer"),
+            ("r34-synth-0304", "answered", "1.5", "米", "multi_sum", "semantic_sum_answer"),
+            ("r34-synth-0305", "answered", "23", "件", "change_net", "change_sequence_answer"),
+            ("r34-synth-0307", "answered", "-3", "秒", "change_net", "change_sequence_answer"),
+            ("r34-synth-0309", "answered", "6", "°C", "difference", "comparison_difference_answer"),
         )
         for row_id, outcome, value, unit, route, trace_marker in expected_coverage:
             with self.subTest(row_id=row_id):
@@ -765,6 +961,37 @@ class R34ContinuousReplayTests(unittest.TestCase):
                         )
                     )
 
+        opaque_declaration = rows["r34-synth-0292"]["memory_binding_evidence"]
+        self.assertEqual(len(opaque_declaration), 2)
+        self.assertEqual(
+            [item["canonical_entity_alias"] for item in opaque_declaration],
+            ["𫠝", "𡎚"],
+        )
+        self.assertTrue(
+            all(
+                item["written"]
+                and item["canonical_measure_key"] == "unit_feature:dimension:L"
+                and item["measure_binding_source"] == "unit_feature"
+                and item["measure_feature"] == "dimension:L"
+                and item["identity_assertions"][
+                    "unit_surface_maps_to_measure_feature"
+                ]
+                for item in opaque_declaration
+            )
+        )
+        self.assertEqual(rows["r34-synth-0294"]["source_turns"], [292])
+        self.assertEqual(rows["r34-synth-0295"]["source_turns"], [292])
+        self.assertTrue(
+            all(
+                not item["written"]
+                for item in rows["r34-synth-0293"]["memory_binding_evidence"]
+            )
+        )
+        for row_id in ("r34-synth-0301", "r34-synth-0302", "r34-synth-0306", "r34-synth-0308"):
+            with self.subTest(row_id=row_id):
+                self.assertNotEqual(rows[row_id]["outcome"], "answered")
+                self.assertIsNone(rows[row_id]["answer_value"])
+
         for row_id, route in (
             ("r34-synth-0252", None),
             ("r34-synth-0253", "difference"),
@@ -784,6 +1011,74 @@ class R34ContinuousReplayTests(unittest.TestCase):
                         row["outcome"],
                         "premise_contradiction",
                     )
+        ratio_rows = (
+            ("r34-synth-0267", "4", "slot-a:dimension:L", "slot-b:dimension:L"),
+            ("r34-synth-0268", "4", "slot-a:dimension:L", "slot-b:dimension:L"),
+            ("r34-synth-0269", "0.25", "slot-b:dimension:L", "slot-a:dimension:L"),
+            ("r34-synth-0270", "4", "slot-a:dimension:L", "slot-b:dimension:L"),
+            ("r34-synth-0271", "4", "slot-a:dimension:L", "slot-b:dimension:L"),
+            ("r34-synth-0276", "4", "slot-a:dimension:L", "slot-b:dimension:L"),
+        )
+        for row_id, value, numerator, denominator in ratio_rows:
+            with self.subTest(row_id=row_id):
+                row = rows[row_id]
+                self.assertEqual(row["outcome"], "answered")
+                self.assertEqual(row["answer_value"], value)
+                self.assertEqual(row["answer_unit"], "倍")
+                self.assertEqual(row["semantic_route"], "ratio")
+                self.assertIn("semantic_ratio_answer", row["boundary_diagnostics"])
+                role_diagnostic = next(
+                    item
+                    for item in row["boundary_diagnostics"]
+                    if item.startswith("semantic_resolution:ratio_roles:")
+                )
+                self.assertIn(f"numerator={numerator}", role_diagnostic)
+                self.assertIn(f"denominator={denominator}", role_diagnostic)
+
+        unresolved_ratio = rows["r34-synth-0272"]
+        self.assertEqual(unresolved_ratio["outcome"], "need_input")
+        self.assertIsNone(unresolved_ratio["answer_value"])
+        self.assertIsNone(unresolved_ratio["semantic_route"])
+        incompatible_ratio = rows["r34-synth-0273"]
+        self.assertEqual(incompatible_ratio["outcome"], "no_evidence")
+        self.assertIsNone(incompatible_ratio["answer_value"])
+        self.assertEqual(incompatible_ratio["semantic_route"], "ratio")
+        part_whole_ratio = rows["r34-synth-0274"]
+        self.assertEqual(part_whole_ratio["outcome"], "answered")
+        self.assertEqual(part_whole_ratio["answer_value"], "0.4")
+        self.assertEqual(part_whole_ratio["answer_unit"], "无量纲")
+        self.assertEqual(part_whole_ratio["semantic_route"], "partwhole")
+        self.assertIn(
+            "semantic_part_whole_ratio_answer",
+            part_whole_ratio["boundary_diagnostics"],
+        )
+        inverse_ratio_trap = rows["r34-synth-0275"]
+        self.assertNotEqual(inverse_ratio_trap["outcome"], "answered")
+        self.assertIsNone(inverse_ratio_trap["answer_value"])
+        for row_id in (
+            "r34-synth-0278",
+            "r34-synth-0279",
+            "r34-synth-0280",
+            "r34-synth-0281",
+        ):
+            with self.subTest(row_id=row_id):
+                row = rows[row_id]
+                self.assertNotEqual(row["outcome"], "answered")
+                self.assertIsNone(row["answer_value"])
+                self.assertNotIn(
+                    "comparison_difference_answer",
+                    row["boundary_diagnostics"],
+                )
+                self.assertNotIn(
+                    "semantic_sum_answer",
+                    row["boundary_diagnostics"],
+                )
+        false_terminal_direction = rows["r34-synth-0286"]
+        self.assertEqual(
+            false_terminal_direction["outcome"],
+            "premise_contradiction",
+        )
+        self.assertIsNone(false_terminal_direction["answer_value"])
         for row_id, entity, measure in (
             ("r34-synth-0175", "霓汀池", "咸度"),
             ("r34-synth-0178", "澄漪池", "咸度"),
@@ -826,7 +1121,19 @@ class R34ContinuousReplayTests(unittest.TestCase):
         self.assertEqual(rows["r34-synth-0185"]["answer_value"], "6")
         self.assertEqual(rows["r34-synth-0187"]["answer_value"], "15")
         self.assertEqual(rows["r34-synth-0188"]["answer_value"], "27")
-        self.assertEqual(rows["r34-synth-0188"]["memory_binding_evidence"], [])
+        self.assertEqual(
+            {
+                item["canonical_entity_alias"]
+                for item in rows["r34-synth-0188"]["memory_binding_evidence"]
+            },
+            {"线轴", "布边"},
+        )
+        self.assertTrue(
+            all(
+                item["written"]
+                for item in rows["r34-synth-0188"]["memory_binding_evidence"]
+            )
+        )
         self.assertNotEqual(rows["r34-synth-0189"]["outcome"], "answered")
         self.assertEqual(rows["r34-synth-0190"]["outcome"], "answered")
         self.assertEqual(rows["r34-synth-0190"]["answer_value"], "40")
@@ -932,6 +1239,429 @@ class R34ContinuousReplayTests(unittest.TestCase):
                 "premise_contradiction",
             )
             self.assertIsNone(rows[row_id]["answer_value"])
+        authored_count = len(_read_items(AUTHORED_STREAM))
+        direction_start = authored_count + 1
+        difference_start = direction_start + 120
+        generated_rows = [
+            rows[f"r34-synth-{index:04d}"]
+            for index in range(direction_start, difference_start)
+        ]
+        self.assertEqual(len(generated_rows), 120)
+        self.assertTrue(
+            all(
+                row["outcome"] == "answered"
+                and row["semantic_route"]
+                in {"change_net", "change_cumulative"}
+                and "change_sequence_answer" in row["boundary_diagnostics"]
+                and any(
+                    item.startswith("change sequence roles: baseline=")
+                    for item in row["semantic_evidence"]
+                )
+                and not any(
+                    item.startswith("semantic_resolution:sum_operands:")
+                    for item in row["boundary_diagnostics"]
+                )
+                for row in generated_rows
+            )
+        )
+        difference_items = _generated_difference_variation_items(
+            difference_start
+        )
+        self.assertEqual(len(difference_items), 129)
+        matrix = difference_items[:120]
+        bucket_fields = {
+            "query": (6, 20),
+            "dimension": (5, 24),
+            "entity": (2, 60),
+            "measure": (2, 60),
+            "unit_variant": (2, 60),
+        }
+        for field, (bucket_count, rows_per_bucket) in bucket_fields.items():
+            counts = Counter(
+                part
+                for item in matrix
+                for part in item["variation_bucket"].split(";")
+                if part.startswith(f"{field}=")
+            )
+            self.assertEqual(len(counts), bucket_count, field)
+            self.assertEqual(set(counts.values()), {rows_per_bucket}, field)
+
+        matrix_rows = [
+            rows[f"r34-synth-{index:04d}"]
+            for index in range(difference_start, difference_start + 120)
+        ]
+        self.assertTrue(
+            all(
+                row["outcome"] == "answered"
+                and row["semantic_route"] == "difference"
+                and row["answer_value"] is not None
+                and row["answer_unit"] is not None
+                and "comparison_difference_answer"
+                in row["boundary_diagnostics"]
+                for row in matrix_rows
+            )
+        )
+        distance_rows = [
+            rows[f"r34-synth-{index:04d}"]
+            for index in range(difference_start + 120, difference_start + 124)
+        ]
+        self.assertTrue(
+            all(
+                row["outcome"] == "answered"
+                and row["semantic_route"] == "difference"
+                and row["answer_value"] in {"7", "700"}
+                and row["answer_unit"] in {"米", "厘米"}
+                for row in distance_rows
+            )
+        )
+        boundary_rows = [
+            rows[f"r34-synth-{index:04d}"]
+            for index in range(difference_start + 124, difference_start + 127)
+        ]
+        self.assertTrue(
+            all(
+                row["outcome"] != "answered"
+                and row["answer_value"] is None
+                for row in boundary_rows
+            )
+        )
+        kinematics_control = rows[
+            f"r34-synth-{difference_start + 127:04d}"
+        ]
+        self.assertEqual(kinematics_control["outcome"], "answered")
+        downstream_probe = rows[
+            f"r34-synth-{difference_start + 128:04d}"
+        ]
+        self.assertEqual(downstream_probe["outcome"], "answered")
+        self.assertEqual(downstream_probe["semantic_route"], "difference")
+        self.assertEqual(downstream_probe["answer_value"], "5")
+        self.assertEqual(downstream_probe["answer_unit"], "ppm")
+        self.assertIn(
+            "comparison_difference_answer",
+            downstream_probe["boundary_diagnostics"],
+        )
+        for item in difference_items[:124]:
+            with self.subTest(production_route_probe=item["id"]):
+                session = ConversationSession()
+                response = session.process(item["text"])
+                self.assertEqual(response.outcome, Outcome.ANSWERED)
+                self.assertEqual(
+                    session.last_semantic_route.species.value,
+                    "difference",
+                )
+                self.assertIn("comparison_difference_answer", session.last_trace)
+                self.assertFalse(
+                    any(
+                        trace.startswith("seed_rule_dispatch")
+                        for trace in session.last_trace
+                    )
+                )
+        control = ConversationSession()
+        control_response = control.process(difference_items[127]["text"])
+        self.assertEqual(control_response.outcome, Outcome.ANSWERED)
+        self.assertTrue(
+            any(
+                trace.startswith("seed_rule_dispatch")
+                for trace in control.last_trace
+            )
+        )
+
+    def test_gap_question_matrix_keeps_parser_and_memory_binding_evidence(self):
+        items = _generated_gap_question_items(start_index=1)
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "stream"
+            summary = _replay(
+                items,
+                output_dir,
+                "gap_question_matrix",
+                "r34-synth-",
+                len(items),
+            )
+            rows = [
+                json.loads(line)
+                for line in (output_dir / "rows.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+
+        self.assertEqual(len(items), 36)
+        self.assertEqual(summary["session"]["session_instances"], 1)
+        self.assertEqual(summary["session"]["resets_within_stream"], 0)
+        self.assertEqual(len(summary["probe_variation_matrix"]["buckets"]), 36)
+        for row in rows:
+            with self.subTest(row_id=row["id"]):
+                self.assertEqual(row["outcome"], "answered")
+                self.assertEqual(row["semantic_route"], "difference")
+                self.assertIsNotNone(row["answer_value"])
+                self.assertIsNotNone(row["answer_unit"])
+                self.assertEqual(len(row["memory_binding_evidence"]), 2)
+                for evidence in row["memory_binding_evidence"]:
+                    if evidence["written"]:
+                        self.assertEqual(
+                            evidence["source_turn"],
+                            row["turn"],
+                        )
+                        self.assertEqual(
+                            evidence["duplicate_suppression_decision"],
+                            "not_suppressed",
+                        )
+                    else:
+                        ordering = evidence["turn_ordering"]
+                        self.assertEqual(
+                            evidence["duplicate_suppression_decision"],
+                            "suppressed_semantic_duplicate",
+                        )
+                        self.assertEqual(
+                            ordering["duplicate_match_turn"],
+                            ordering["latest_turn_before_write"],
+                        )
+                        self.assertLess(
+                            ordering["duplicate_match_turn"],
+                            row["turn"],
+                        )
+                        self.assertEqual(
+                            ordering["latest_turn_after_write"],
+                            ordering["latest_turn_before_write"],
+                        )
+                self.assertEqual(
+                    len(
+                        {
+                            item["canonical_entity_alias"]
+                            for item in row["memory_binding_evidence"]
+                        }
+                    ),
+                    2,
+                )
+                self.assertTrue(
+                    all(
+                        item["identity_assertions"][
+                            "entity_slice_equals_canonical_alias"
+                        ]
+                        for item in row["memory_binding_evidence"]
+                    )
+                )
+                for evidence in row["memory_binding_evidence"]:
+                    measure_identity = evidence["identity_assertions"]
+                    self.assertTrue(
+                        measure_identity.get(
+                            "measure_slice_canonicalizes_to_key",
+                            False,
+                        )
+                        or (
+                            evidence.get("measure_binding_source")
+                            == "unit_feature"
+                            and measure_identity.get(
+                                "unit_surface_maps_to_measure_feature",
+                                False,
+                            )
+                        )
+                    )
+                    if evidence["written"]:
+                        self.assertEqual(
+                            evidence["duplicate_suppression_decision"],
+                            "not_suppressed",
+                        )
+                        self.assertEqual(evidence["source_turn"], row["turn"])
+                    else:
+                        ordering = evidence["turn_ordering"]
+                        self.assertEqual(
+                            evidence["duplicate_suppression_decision"],
+                            "suppressed_semantic_duplicate",
+                        )
+                        self.assertEqual(
+                            ordering["duplicate_match_turn"],
+                            ordering["latest_turn_before_write"],
+                        )
+                        self.assertEqual(
+                            ordering["latest_turn_after_write"],
+                            ordering["latest_turn_before_write"],
+                        )
+
+    def test_clause_binding_matrix_preserves_routes_memory_and_refusal_boundary(self):
+        items = _generated_clause_binding_items(1)
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "stream"
+            summary = _replay(
+                items,
+                output_dir,
+                "clause_binding_matrix",
+                "r34-synth-",
+                len(items),
+            )
+            rows = {
+                row["id"]: row
+                for row in (
+                    json.loads(line)
+                    for line in (output_dir / "rows.jsonl")
+                    .read_text(encoding="utf-8")
+                    .splitlines()
+                )
+            }
+
+        matrix_items = [
+            item for item in items if item.get("variation_bucket", "").startswith("structure=")
+        ]
+        self.assertEqual(len(matrix_items), 32)
+        self.assertTrue(
+            all(
+                rows[item["id"]]["outcome"] == "answered"
+                and rows[item["id"]]["semantic_route"] == "difference"
+                and rows[item["id"]]["answer_value"] in {"7", "700", "7000"}
+                and rows[item["id"]]["answer_unit"] in {"米", "厘米", "千克", "克"}
+                for item in matrix_items
+                if item["variation_bucket"].startswith("structure=single_turn")
+            )
+        )
+        single_turn_items = [
+            item
+            for item in matrix_items
+            if item["variation_bucket"].startswith("structure=single_turn")
+        ]
+        self.assertEqual(len(single_turn_items), 16)
+        for item in single_turn_items:
+            row = rows[item["id"]]
+            self.assertEqual(row["source_turns"], [])
+            self.assertEqual(len(row["memory_binding_evidence"]), 2)
+            self.assertTrue(
+                all(
+                    (
+                        (
+                            binding["written"]
+                            and binding["source_turn"] == row["turn"]
+                            and binding["duplicate_suppression_decision"]
+                            == "not_suppressed"
+                        )
+                        or (
+                            not binding["written"]
+                            and binding["duplicate_suppression_decision"]
+                            == "suppressed_semantic_duplicate"
+                            and binding["turn_ordering"]["duplicate_match_turn"]
+                            == binding["turn_ordering"]["latest_turn_before_write"]
+                            and binding["turn_ordering"]["latest_turn_after_write"]
+                            == binding["turn_ordering"]["latest_turn_before_write"]
+                        )
+                    )
+                    and binding["identity_assertions"][
+                        "entity_slice_equals_canonical_alias"
+                    ]
+                    and (
+                        binding["identity_assertions"][
+                            "measure_slice_canonicalizes_to_key"
+                        ]
+                        or binding["identity_assertions"].get(
+                            "unit_surface_maps_to_measure_feature",
+                            False,
+                        )
+                    )
+                    for binding in row["memory_binding_evidence"]
+                )
+            )
+
+        cross_turn_items = [
+            item
+            for item in matrix_items
+            if item["variation_bucket"].startswith("structure=cross_turn")
+        ]
+        self.assertEqual(len(cross_turn_items), 16)
+        for item in cross_turn_items:
+            row = rows[item["id"]]
+            self.assertEqual(row["outcome"], "need_input")
+            self.assertIsNone(row["answer_value"])
+            self.assertIn(
+                "reference_ambiguous:multiple_entities",
+                row["boundary_diagnostics"],
+            )
+
+        task_context = rows[items[-2]["id"]]
+        self.assertFalse(
+            any(
+                item.startswith("quantity_fact_recorded:")
+                for item in task_context["memory_write_diagnostics"]
+            )
+        )
+        hypothetical = rows[items[-1]["id"]]
+        self.assertNotEqual(hypothetical["outcome"], "answered")
+        self.assertIsNone(hypothetical["answer_value"])
+        self.assertFalse(
+            any(
+                item.startswith("quantity_fact_recorded:")
+                for item in hypothetical["memory_write_diagnostics"]
+            )
+        )
+        self.assertEqual(
+            summary["probe_variation_matrix"]["buckets"][
+                "structure=single_turn|entity=opaque|measure=explicit|"
+                "dimension=length|query=difference"
+            ]["answered"],
+            1,
+        )
+        for row in rows.values():
+            self.assertNotIn("variation_bucket", row)
+            self.assertNotIn("family", row)
+            self.assertNotIn("gold", row)
+            self.assertNotIn("correctness", row)
+
+    def test_compact_replay_retains_binding_proof_without_repeated_spans(self):
+        item = _generated_clause_binding_items(1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "stream"
+            _replay(
+                [item],
+                output_dir,
+                "compact_binding_proof",
+                "r34-synth-",
+                1,
+                compact_evidence=True,
+            )
+            row = json.loads(
+                (output_dir / "rows.jsonl").read_text(encoding="utf-8")
+            )
+            summary = json.loads(
+                (output_dir / "summary.json").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(row["outcome"], "answered")
+        self.assertEqual(row["semantic_route"], "difference")
+        self.assertEqual(row["answer_unit"], "米")
+        self.assertEqual(row["source_turns"], [])
+        self.assertEqual(len(row["memory_binding_evidence"]), 2)
+        for binding in row["memory_binding_evidence"]:
+            self.assertTrue(binding["written"])
+            self.assertEqual(binding["source_turn"], row["turn"])
+            self.assertIn("canonical_entity_alias", binding)
+            self.assertIn("canonical_measure_key", binding)
+            self.assertIn("value", binding)
+            self.assertIn("unit", binding)
+            self.assertTrue(
+                binding["identity_assertions"][
+                    "entity_slice_equals_canonical_alias"
+                ]
+            )
+            self.assertTrue(binding["turn_ordering"]["latest_turn_after_write"])
+            self.assertNotIn("raw_entity_span", binding)
+            self.assertNotIn("raw_measure_span", binding)
+        self.assertTrue(
+            all(
+                "aliases=" not in marker and "value=" not in marker
+                for marker in row["memory_write_diagnostics"]
+            )
+        )
+        self.assertEqual(
+            summary["control_counts"]["quantity_facts_recorded"],
+            2,
+        )
+        self.assertEqual(
+            summary["control_counts"]["diagnostic_markers"][
+                "quantity_fact_recorded"
+            ],
+            2,
+        )
+        self.assertFalse(
+            any(
+                item.startswith("quantity_fact_recorded:")
+                for item in row["boundary_diagnostics"]
+            )
+        )
 
 
 if __name__ == "__main__":

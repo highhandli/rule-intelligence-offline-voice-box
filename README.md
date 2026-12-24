@@ -186,7 +186,7 @@ Python 3.10+, zero dependencies. 无任何第三方依赖。
 ```bash
 cd implementations/devin_r7
 PYTHONPATH=src python examples/demo.py     # writes evidence/demo_results.json
-python -m unittest discover -s tests      # 324 tests
+python -m unittest discover -s tests      # 403 tests
 ```
 
 Real transcript (implementation II, unedited / 实录未剪辑):
@@ -212,7 +212,7 @@ session 2: 小黄湿度多少                 → [need_input] the name is alrea
 
 The other implementation is equally self-contained:
 `cd implementations/copilot_r7 && python examples/basic_usage.py`
-(195 tests). 另一个实现同样自包含。
+(252 tests). 另一个实现同样自包含。
 
 ---
 
@@ -220,7 +220,7 @@ The other implementation is equally self-contained:
 
 ```
 book/
-  en/                English edition (translation): preface, 18 chapters,
+  en/                English edition (translation): preface, 19 chapters,
                      chapter-10 appendix, glossary, experiment appendix
   zh/                Chinese edition — the authoritative original (权威原版)
   figures/           Chapter figures (SVG)
@@ -232,10 +232,12 @@ implementations/     Two independent minimal rule-intelligence cores
 **Start reading**: [Preface](book/en/ch00-preface.md) ·
 [Ch.1 The starting point](book/en/ch01-starting-point.md) ·
 [Ch.11 Offline intelligence — the running hardware chain](book/en/ch11-offline-intelligence.md) ·
-[Experiment appendix](book/en/appendix-experimental-methods.md)
+[Experiment appendix](book/en/appendix-experimental-methods.md) ·
+[Ch.19 The conjecture chapter](book/en/ch19-the-conjecture-chapter.md)
 中文入口：[序言](book/zh/第00章_序言.md) ·
 [第一章](book/zh/第01章_起点.md) ·
-[第十一章 离线智能](book/zh/第11章_离线智能.md)
+[第十一章 离线智能](book/zh/第11章_离线智能.md) ·
+[第十九章 猜想篇](book/zh/第19章_猜想篇.md)
 
 ## Why this is not another rule engine / 为什么这不是又一个规则引擎
 
