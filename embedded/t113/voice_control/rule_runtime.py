@@ -17,6 +17,7 @@ from __future__ import print_function
 
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -34,6 +35,32 @@ DEFAULT_TRIGGERS = {
     'dark': {'device': 'light_sensor_01', 'property': 'dark', 'equals': True},
     'bright': {'device': 'light_sensor_01', 'property': 'dark', 'equals': False},
 }
+
+
+VOICE_FB_DIR = os.environ.get('VOICE_FB_DIR', '/opt/voicefb')
+
+
+def play_fire_feedback(record):
+    """Audible confirmation of an automatic fire. The clips carry no wake word,
+    so even when the mic hears them no command can form; without this the whole
+    fire is invisible to the user standing in the room."""
+    status = record.get('status')
+    device = record.get('device')
+    action = record.get('action')
+    name = None
+    if status == 'executed' and device and action in ('turn_on', 'turn_off'):
+        name = '%s_%s' % (device, 'on' if action == 'turn_on' else 'off')
+    elif status == 'execution_failed':
+        name = 'exec_failed'
+    if not name:
+        return
+    path = os.path.join(VOICE_FB_DIR, name + '.wav')
+    if not os.path.isfile(path):
+        return
+    try:
+        subprocess.Popen(['aplay', '-q', path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
 
 
 def load_json(path, default):
@@ -133,6 +160,7 @@ class RuleRuntime(object):
             record['status'] = 'runtime_error'
             record['detail'] = str(exc)
         append_jsonl(self.audit_path, record)
+        play_fire_feedback(record)
         return record
 
     def run_forever(self, interval=INTERVAL):

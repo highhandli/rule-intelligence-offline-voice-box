@@ -266,6 +266,8 @@ input[type=range] { width: 100%; height: 40px; }
 <div class="row"><span class="lamp">&#9728;</span> <span id="lux">--</span> lux <span id="dark"></span></div>
 <input type="range" id="slider" min="0" max="1000" value="500" step="5">
 <div class="row">暗阈值 &lt;50 lux · 亮阈值 &gt;80 lux（迟滞防抖）</div>
+<h3>设备状态</h3>
+<div id="devices"></div>
 <div id="log"></div>
 <script>
 var slider = document.getElementById('slider');
@@ -304,6 +306,27 @@ function refresh() {
   });
 }
 refresh();
+var DEVICES = ['living_room_light', 'bedroom_light'];
+function renderDevices() {
+  var html = '';
+  var pending = DEVICES.length;
+  DEVICES.forEach(function(d) {
+    fetch('/dop/v1/devices/' + d + '/state').then(function(r){return r.json()}).then(function(j){
+      var st = j.properties ? j.properties.state : '?';
+      var el = document.getElementById('st_' + d);
+      if (el) { el.textContent = st; el.style.color = (st === 'on') ? '#f8a400' : '#666'; }
+    }).catch(function(){});
+  });
+}
+var devBox = document.getElementById('devices');
+DEVICES.forEach(function(d) {
+  var row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = d + ': <b id="st_' + d + '">?</b>';
+  devBox.appendChild(row);
+});
+renderDevices();
+setInterval(renderDevices, 2000);
 log('simulator ready');
 </script></body></html>"""
 
