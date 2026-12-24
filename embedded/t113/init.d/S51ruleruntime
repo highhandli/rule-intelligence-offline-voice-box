@@ -1,0 +1,14 @@
+#!/bin/sh
+PIDFILE=/var/run/ruleruntime.pid
+case "$1" in
+  start)
+    echo -n "Starting rule runtime: "
+    start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/bin/python3 -- /opt/rule_runtime.py >>/tmp/rule-runtime.log 2>&1
+    echo "OK"
+    ;;
+  stop)
+    start-stop-daemon -K -p "$PIDFILE" >/dev/null 2>&1; rm -f "$PIDFILE"
+    echo "Stopped rule runtime"
+    ;;
+  restart) "$0" stop; sleep 1; "$0" start ;;
+esac

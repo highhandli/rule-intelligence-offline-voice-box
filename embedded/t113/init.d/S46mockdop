@@ -1,0 +1,14 @@
+#!/bin/sh
+PIDFILE=/var/run/mockdop.pid
+case "$1" in
+  start)
+    echo -n "Starting mock dop simulator: "
+    start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/bin/python3 -- /opt/mock_esp32_device_server.py 18080 0.0.0.0 >>/tmp/mockdop.log 2>&1
+    echo "OK"
+    ;;
+  stop)
+    start-stop-daemon -K -p "$PIDFILE" >/dev/null 2>&1; rm -f "$PIDFILE"
+    echo "Stopped mock dop simulator"
+    ;;
+  restart) "$0" stop; sleep 1; "$0" start ;;
+esac
