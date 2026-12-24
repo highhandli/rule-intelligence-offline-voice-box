@@ -1,0 +1,25 @@
+#!/bin/sh
+# S52ttsd — background neural TTS synthesis daemon (queue+cache, serial synthesis)
+case "$1" in
+  start)
+    echo "Starting tts-daemon"
+    cd /opt/tts && nohup python3 /opt/tts/tts_daemon.py > /tmp/tts-daemon.log 2>&1 &
+    echo $! > /tmp/tts-daemon.pid
+    ;;
+  stop)
+    if [ -f /tmp/tts-daemon.pid ]; then
+      kill "$(cat /tmp/tts-daemon.pid)" 2>/dev/null
+      rm -f /tmp/tts-daemon.pid
+    fi
+    ;;
+  restart)
+    "$0" stop
+    sleep 1
+    "$0" start
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac
+exit 0
