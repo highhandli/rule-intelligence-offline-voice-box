@@ -16,10 +16,14 @@
 > `https://github.com/highhandli/rule-intelligence-offline-voice-box`
 >
 > **Upstream base commit / 上游基准提交**:
-> `24a1bcffecfb69a23ec94986a3da47128f9fe0e9`
+> `733a983ea7cfcb69d4b305978454f2bf2ca94504`（2026-12-24 合并入账；此前基准为 `24a1bcf`）
 >
 > Always record this commit when comparing or syncing upstream changes.
 > 后续同步上游时必须以这个 commit 作为记账基准。
+> 注意：上游已转向 Python 3.9+ 类型标注（`list[Any]` 运行时求值），
+> 直接同步到 T113 python3.7 会炸；同步需经 COMPAT.md 审查。
+> 2026-12-24 评估结论：本轮上游 6 文件更新（会话记忆/省略号消解方向）
+> 不在语音盒调用链上，板上引擎暂不升级。
 
 ## Licensing scope / 许可范围
 
@@ -59,9 +63,23 @@ The downstream implementation lives in [`embedded/t113/`](embedded/t113/) and cu
 - VAD segmented audio capture and sherpa-ncnn离线识别接入；
 - conv-emformer int8 / Zipformer ncnn 模型启动脚本；
 - fixed-command normalization and ASR-error tolerance for smart-home control；
+- pinyin-normalized matching: homophone ASR errors hit devices with zero aliases,
+  phonetically distant errors are correctly rejected（拼音归一化匹配，同音错字零别名命中）;
+- clarification dialogue state machine: device confirm/conflict/rule-completion
+  dialogues are continuable conversations with timeout and abandon semantics
+  （消歧对话状态机，反问可接续、20 秒超时、新指令放弃）;
+- voice-authored persistent rules: "天黑打开卧室灯" is clarified, confirmed and
+  saved by voice（语音创建的持久规则落盘保存）;
+- rule runtime daemon: edge-triggered evaluation with hysteresis, honest execution
+  through the same Planner/Executor path, audit log and voice announcement
+  （规则运行时：边沿触发+迟滞防抖+审计+语音播报）;
+- on-device neural TTS: sherpa-onnx vits zh-ll 16kHz running on the soft-float
+  rootfs through the hard-float static binary + sideloaded glibc loader trick,
+  behind a pre-synthesis cache daemon（板载神经 TTS，预合成缓存架构）;
 - `ruleintel.action` Planner/Executor integration;
 - DOP-style downstream device capability/state/event adapter over HTTP JSON;
-- mock ESP32-S3 device controller for board-side integration tests;
+- mock ESP32-S3 device controller for board-side integration tests, including a
+  browser lux slider driving the virtual light sensor（网页滑块虚拟光线传感器）;
 - USB speaker feedback for command acknowledgement, success and failure;
 - stable USB audio device selection by USB VID:PID when microphone and speaker coexist;
 - boot scripts for CPU frequency, Wi-Fi, USB audio, mixer restore and ASR service；
@@ -138,8 +156,16 @@ model remains a separate milestone.
 以后天黑都打开客厅灯       → 生成待确认持久规则，不立即执行
 ```
 
-当前实现已经能解析“天黑”类规则候选并生成确认文本；持久规则的保存、调度、
-撤销和传感器触发执行是后续里程碑。
+当前实现已闭环：规则候选经语音确认后落盘保存，规则运行时监听光线传感器状态，
+在“天黑”边沿（亮→暗穿越阈值）自动执行动作并语音播报，全链路已板上验证
+（语音存规则 → 滑块模拟天黑 → 灯自动开 → 盒子播报确认）。
+规则的语音查询/撤销（“有哪些规则”“删除天黑那条”）是后续里程碑，
+分析见 `embedded/t113/docs/rule-runtime-design-2026-12-19.md` 第 8 节。
+
+The loop is closed and board-verified: voice-confirmed rules persist, the runtime
+watches the light sensor, fires on the dark edge, executes through the honest
+Planner/Executor path and announces the result. Voice rule management
+(list/delete) remains a later milestone.
 
 ## Downstream/upstream discipline / 双向流动纪律
 
